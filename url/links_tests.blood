@@ -18,7 +18,7 @@ test "link lifecycle, cache invalidation and expiry through SQLite" {
             database_url: "file:/links.db", domain: "https://s.test", host: "127.0.0.1",
             port: 9031, ttl: 60, capacity: 10, secret: "test-secret", production: false,
         }
-        db_init(mut db, cfg)?
+        db_init(mut db, cfg, "/links.db", false)?
         let cache = Cache {}
         let link = create_link(mut db, cfg, std.json.Value.parse("{\"url\":\"https://example.com/a\",\"uniqueCode\":\"abc\"}")?)?
         assert link.uniqueCode == "abc" && link.shortUrl == "https://s.test/abc"

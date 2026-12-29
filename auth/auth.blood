@@ -3,6 +3,7 @@ namespace blood_short_url
 struct Config {
     database_url: str, domain: str, host: str, port: u16, ttl: i64, capacity: u64, secret: str, production: bool,
 }
+struct StartupError { msg: str }
 
 fn auth_env(snap: config.Snapshot, name: str, fallback: str) -> str {
     let value = (snap.get_str(name) ?? "").trim()
@@ -63,7 +64,7 @@ fn settings_from(snap: config.Snapshot) -> Config fails { std.sys.IoError } {
     let host = auth_env(snap, "HOST", "127.0.0.1")
     if serve_address(host) is .None { fail std.sys.IoError { kind: .Denied, path: "HOST" } }
     if !production && host != "127.0.0.1" && host != "localhost" {
-        fail std.sys.IoError { kind: .Denied, path: "HOST requires NODE_ENV=production" }
+        fail std.sys.IoError { kind: .Denied, path: "HOST" }
     }
     let port = auth_number(snap, "PORT", 9031)?
     if port < 1 || port > 65535 { fail std.sys.IoError { kind: .Denied, path: "PORT" } }
@@ -77,22 +78,28 @@ fn settings_from(snap: config.Snapshot) -> Config fails { std.sys.IoError } {
     let capacity = std.num.max(1i64, auth_number(snap, "CACHE_MAX_KEYS", 5000)?).to_u64()
     Config { database_url, domain, host, port: port.to_u16(), ttl, capacity, secret, production }
 }
-fn load_config() -> Config needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+fn config_reason(err: std.sys.IoError) -> str {
+    match err.path {
+        "DATABASE_URL" => "DATABASE_URL must be set to file:<path> without query or fragment",
+        "SECRET_KEY" => "SECRET_KEY must be set to at least 16 characters and must not be a placeholder",
+        "HOST" => "HOST must be a supported IPv4 address or localhost; non-production only allows 127.0.0.1 or localhost",
+        "DOMAIN" => "DOMAIN must be a valid http(s) origin without path, query, fragment, or userinfo",
+        "PORT" => "PORT must be an integer between 1 and 65535",
+        "CACHE_TTL" => "CACHE_TTL must be a non-negative integer",
+        "CACHE_MAX_KEYS" => "CACHE_MAX_KEYS must be an integer greater than or equal to 1",
+        _ => "invalid configuration value: ${err.path}",
+    }
+}
+fn load_config() -> Config needs { std.sys.Fs } fails { StartupError } {
     let snap = try {
         load_settings()?
     } catch {
-        err => {
-            std.sys.Stdio.eprintln("${err}")
-            fail std.sys.IoError { kind: .Denied, path: "config" }
-        }
+        err => fail StartupError { msg: "cannot parse .env: ${std.text.show(err)}" }
     }
     try {
         settings_from(snap)?
     } catch {
-        err => {
-            std.sys.Stdio.eprintln("${err}")
-            fail std.sys.IoError { kind: .Denied, path: "config" }
-        }
+        err => fail StartupError { msg: config_reason(err) }
     }
 }
 fn safely_equal(left: str, right: str) -> bool {

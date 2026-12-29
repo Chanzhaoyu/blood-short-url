@@ -26,8 +26,9 @@ cp .env.example .env
 blood check
 blood test
 
-# 构建并启动
+# 构建、初始化数据库并启动
 blood build --release blood_short_url.main -o release/short-url
+./release/short-url init
 ./release/short-url
 ```
 
@@ -35,7 +36,7 @@ blood build --release blood_short_url.main -o release/short-url
 
 ## 配置
 
-配置文件为当前工作目录下的 `.env`（必填，格式见 `.env.example`）。缺少文件、解析错误或非法配置值时向 stderr 输出原因并以非零状态退出，不回显敏感值。
+配置文件为当前工作目录下的 `.env`（必填，格式见 `.env.example`）。缺少文件、解析错误、非法配置值或数据库启动检查失败时，向 stderr 输出包含配置项或路径的具体原因并以非零状态退出，不回显密钥值。
 
 | 键 | 默认值 | 说明 |
 |---|---|---|
@@ -50,8 +51,9 @@ blood build --release blood_short_url.main -o release/short-url
 
 ### SQLite 初始化
 
-- **非生产环境**：`DATABASE_URL` 指向的 SQLite 文件不存在时，首次启动自动创建文件、`Urls` 表和唯一索引（父目录必须已存在）。
-- **生产环境（`NODE_ENV=production`）**：不会创建数据库；要求绝对路径的普通文件已存在（硬链接数为 1）且包含 `Urls` 表，否则启动失败。
+- 显式初始化：`./short-url init` 按 `.env` 创建 SQLite 文件、`Urls` 表和唯一索引；可重复执行，不覆盖或修改已有数据；已存在的表缺少所需列时失败。
+- **非生产环境**：正常启动时，`DATABASE_URL` 指向的 SQLite 文件不存在会自动创建文件、`Urls` 表和唯一索引。
+- **生产环境（`NODE_ENV=production`）**：正常启动不会创建数据库；要求 `DATABASE_URL` 为绝对路径、文件已存在（普通文件且硬链接数为 1）且包含 `Urls` 表。新环境先执行 `./short-url init`，再正常启动。
 - **已有数据库**：目标文件必须是普通文件且硬链接数为 1；仅支持当前第一版 `Urls` 表结构，不执行迁移或补建，缺少所需列时启动失败。
 
 ## 构建与部署
@@ -71,7 +73,7 @@ blood build --release blood_short_url.main -o release/short-url
 日志通过 `std.sys.Stdio.eprintln` 输出到 stderr：
 
 - 启动监听地址
-- 配置加载错误
+- 启动失败具体原因：`Startup failed: <原因>` / `Init failed: <原因>`（配置项、数据库路径或缺少表，不输出密钥）
 - 500 内部错误：`Internal request failure: <code>` / `Redirect storage failure: <code>`
 
 需要留存日志时由外部重定向，例如 `./short-url 2>>short-url.log`。

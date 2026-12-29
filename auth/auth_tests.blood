@@ -46,3 +46,10 @@ test "dotenv settings parse values and fall back to defaults" {
     assert cfg.domain == "http://localhost:9040"
     assert cfg.secret == "0123456789abcdef"
 }
+
+test "config diagnostics name the failing key without values" {
+    let reason = config_reason(std.sys.IoError { kind: .Denied, path: "SECRET_KEY" })
+    assert reason.contains("SECRET_KEY") && reason.contains("16")
+    let host = config_reason(std.sys.IoError { kind: .Denied, path: "HOST" })
+    assert host.contains("HOST") && host.contains("IPv4")
+}

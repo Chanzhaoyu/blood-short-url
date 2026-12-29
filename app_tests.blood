@@ -7,7 +7,7 @@ test "health checks SQLite and returns JSON status" {
             port: 9031, ttl: 60, capacity: 10, secret: "test-secret", production: false,
         }
         let db = bsqlite.Database.open_rw("/health.db")?
-        let init = try db_init(mut db, cfg)
+        let init = try db_init(mut db, cfg, "/health.db", false)
         if init is .Err(e) {
             bsqlite.Database.close(move db)
             fail e
@@ -18,5 +18,64 @@ test "health checks SQLite and returns JSON status" {
         assert ok.status == 200
         assert ok.content_type == "application/json; charset=utf-8"
         assert ok.body == http.Body.Text("{\"status\":\"ok\"}")
+    }
+}
+
+test "init creates schema idempotently and allows production startup" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let cfg = Config {
+            database_url: "file:/init.db", domain: "https://s.test", host: "127.0.0.1",
+            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: true,
+        }
+        assert init_database(cfg)? == "/init.db"
+        let body = std.json.Value.parse("{\"url\":\"https://example.com/a\",\"uniqueCode\":\"abc\"}")?
+        let db = open_database(cfg)?
+        let link = match try create_link(mut db, cfg, body) {
+            .Ok(link) => link,
+            .Err(e) => {
+                bsqlite.Database.close(move db)
+                fail e
+            },
+        }
+        assert link.uniqueCode == "abc"
+        bsqlite.Database.close(move db)
+        assert init_database(cfg)? == "/init.db"
+        let db2 = open_database(cfg)?
+        let found = match try find_link(mut db2, cfg, "abc") {
+            .Ok(found) => found,
+            .Err(e) => {
+                bsqlite.Database.close(move db2)
+                fail e
+            },
+        }
+        assert found.url == "https://example.com/a"
+        bsqlite.Database.close(move db2)
+    }
+}
+
+test "startup diagnostics name the path and missing table" {
+    provide { std.sys.MemFs } {
+        let prod = Config {
+            database_url: "file:/missing.db", domain: "https://s.test", host: "127.0.0.1",
+            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: true,
+        }
+        let missing = try inspect_database_path("/missing.db", true)
+        assert missing.is_err()
+        if missing is .Err(e) {
+            assert e.msg.contains("/missing.db") && e.msg.contains("init")
+        }
+        let relative_cfg = Config {
+            database_url: "file:relative.db", domain: "https://s.test", host: "127.0.0.1",
+            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: true,
+        }
+        let relative = try database_path(relative_cfg)
+        assert relative.is_err()
+        let db = bsqlite.Database.open_rw("/empty.db")?
+        let uninitialized = try db_init(mut db, prod, "/empty.db", false)
+        assert uninitialized.is_err()
+        if uninitialized is .Err(e) {
+            assert e.msg.contains("/empty.db") && e.msg.contains("Urls table")
+        }
+        bsqlite.Database.close(move db)
     }
 }
