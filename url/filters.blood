@@ -1,0 +1,75 @@
+namespace blood_short_url
+
+struct Filter { sql: str, params: Vec<bsqlite.OwnedVal> }
+
+fn filter_where(values: Map<str,str>, domain: str) -> Filter fails { ApiError } {
+    let sql = "isDelete=0"
+    let params = Vec.new<bsqlite.OwnedVal>()
+    for field in ["createdAt","expiredAt"] {
+        let from = values.lookup("${field}From")
+        let until = values.lookup("${field}Until")
+        let lower: Option<i64> = if from is .Some(s) { if s.is_empty() { .None } else { .Some(timestamp(s,"${field}From")?) } } else { .None }
+        let upper: Option<i64> = if until is .Some(s) { if s.is_empty() { .None } else { .Some(timestamp(s,"${field}Until")?) } } else { .None }
+        if lower is .Some(a) && upper is .Some(b) && a >= b { fail invalid("INVALID_DATE_RANGE", "开始时间必须早于结束时间") }
+        if lower is .Some(a) { sql.push(" AND \"${field}\">=?"); params.push(bsqlite.OwnedVal.Int(a)) }
+        if upper is .Some(b) { sql.push(" AND \"${field}\"<?"); params.push(bsqlite.OwnedVal.Int(b)) }
+    }
+    let q = ""
+    if values.lookup("q") is .Some(text) {
+        if units(text) > 200 { fail bad_field("q") }
+        q = text.trim()
+    }
+    if !q.is_empty() {
+        sql.push(" AND (instr(lower(url),lower(?))>0 OR instr(lower(?||'/'||uniqueCode),lower(?))>0 OR instr(lower(uniqueCode),lower(?))>0 OR instr(lower(remark),lower(?))>0)")
+        params.push(bsqlite.OwnedVal.text(q))
+        params.push(bsqlite.OwnedVal.text(domain))
+        params.push(bsqlite.OwnedVal.text(q))
+        params.push(bsqlite.OwnedVal.text(q))
+        params.push(bsqlite.OwnedVal.text(q))
+    }
+    Filter { sql, params }
+}
+fn query_filter(pairs: [(str,str)], domain: str) -> Filter fails { ApiError } {
+    let values = Map.new<str,str>()
+    for (key,value) in pairs {
+        if key == "q" || key == "createdAtFrom" || key == "createdAtUntil" || key == "expiredAtFrom" || key == "expiredAtUntil" {
+            values.insert(key.clone(), value.clone())
+        }
+    }
+    filter_where(values, domain)?
+}
+fn clamped(pairs: [(str,str)], key: str, fallback: i64, minimum: i64, max: i64) -> i64 {
+    let value = http.Form.get_view(pairs, key) ?? ""
+    let trimmed = value.trim()
+    if trimmed.is_empty() { return fallback }
+    for i in 0..trimmed.len() { if !std.text.is_ascii_digit(trimmed.byte(i)) { return fallback } }
+    let parsed = std.num.parse_i64(trimmed) ?? max
+    if parsed < minimum { return fallback }
+    std.num.min(parsed,max)
+}
+fn positive(pairs: [(str,str)], key: str, fallback: i64, max: i64) -> i64 {
+    clamped(pairs, key, fallback, 1, max)
+}
+fn query_pairs(req: http.Request) -> Vec<(str,str)> fails { ApiError } {
+    let raw = std.text.from_utf8_slice(req.query()) ?? { fail invalid("INVALID_QUERY", "Invalid query string") }
+    http.parse_query_pairs(raw) ?? { fail invalid("INVALID_QUERY", "Invalid query string") }
+}
+fn page_links(mut db: bsqlite.Database, cfg: Config, pairs: [(str,str)]) -> http.Response needs { std.sys.Fs } fails { ApiError } {
+    let filter = query_filter(pairs,cfg.domain)?
+    let limit = positive(pairs,"limit",10,100)
+    let skip = if http.Form.get_view(pairs,"page").is_some() {
+        (positive(pairs,"page",1,1000000) - 1) * limit
+    } else {
+        clamped(pairs,"offset",0,0,1000000)
+    }
+    let count = db.query_params("SELECT COUNT(*) FROM Urls WHERE ${filter.sql}", filter.params) ?? { fail internal() }
+    let params = filter.params.clone()
+    params.push(bsqlite.OwnedVal.Int(limit))
+    params.push(bsqlite.OwnedVal.Int(skip))
+    let found = db.query_params("SELECT $COLUMNS FROM Urls WHERE ${filter.sql} ORDER BY createdAt DESC,id DESC LIMIT ? OFFSET ?", params) ?? { fail internal() }
+    let data = Vec.new<Link>()
+    for row in found.rows { data.push(link_of(row,cfg.domain)?) }
+    let total = count.rows[0].vals[0].as_i64() ?? 0
+    http_json(200, "{\"data\":${std.json.encode(data)},\"count\":$total,\"msg\":\"操作成功\",\"status\":\"Success\"}")
+}
+

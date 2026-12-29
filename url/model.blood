@@ -1,0 +1,150 @@
+namespace blood_short_url
+
+struct ApiError { status: u16, code: str, msg: str }
+
+fn invalid(code: str, msg: str) -> ApiError {
+    ApiError { status: 400, code: code.clone(), msg: msg.clone() }
+}
+fn bad_field(name: str) -> ApiError { invalid("INVALID_FIELD", "Invalid $name") }
+fn missing() -> ApiError { ApiError { status: 404, code: "NOT_FOUND", msg: "Short Url not found" } }
+fn internal() -> ApiError { ApiError { status: 500, code: "INTERNAL_ERROR", msg: "Internal Server Error" } }
+fn http_json(status: u16, move body: str) -> http.Response {
+    http.Response.text(status, move body).with_content_type("application/json; charset=utf-8")
+}
+fn error(status: u16, code: str, msg: str) -> http.Response {
+    http_json(status, "{\"data\":null,\"status\":\"Fail\",\"code\":${std.json.encode(code)},\"msg\":${std.json.encode(msg)}}")
+}
+fn success(data: str, msg: str) -> http.Response {
+    http_json(200, "{\"data\":$data,\"msg\":${std.json.encode(msg)},\"status\":\"Success\"}")
+}
+fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000 }
+
+fn iso(ms: i64) -> str {
+    let within = ((ms % 86400000) + 86400000) % 86400000
+    let day = ms / 86400000 - (if ms % 86400000 < 0 { 1 } else { 0 })
+    if day < -719529 || day > 2932897 { return "" }
+    let date = std.time.format_date(std.time.civil_from_days(day))
+    let stamp = std.time.format_rfc3339(std.time.Timestamp { ns: within * 1000000 })
+    let digits = "${1000 + within % 1000}"
+    "${date}${stamp[10..19]}.${digits[1..]}Z"
+}
+
+fn timestamp(s: str, field: str) -> i64 fails { ApiError } {
+    if !std.text.is_ascii(s) || s.len() < 10 || s.len() > 29 { fail bad_field(field) }
+    if s.len() == 10 {
+        let day = std.time.parse_date(s) ?? { fail bad_field(field) }
+        return std.time.days_from_civil(day) * 86400000
+    }
+    if s.len() < 16 || s.byte(10) != 84 { fail bad_field(field) }
+    let end = s.len()
+    let zone = "Z"
+    if s.ends_with("Z") { end = end - 1 }
+    else if end >= 22 && (s.byte(end-6) == 43 || s.byte(end-6) == 45) {
+        end = end - 6
+        zone = "${s[end..]}"
+    }
+    if end != 16 && end != 19 && !(end >= 21 && end <= 23 && s.byte(19) == 46) { fail bad_field(field) }
+    if end >= 19 && s.byte(17) >= 54 { fail bad_field(field) }
+    let seconds = if end == 16 { ":00" } else { "" }
+    let midnight = std.time.days_from_civil(std.time.parse_date(s[0..10]) ?? { fail bad_field(field) }) * 86400000
+    let time = std.time.parse_rfc3339("1970-01-01${s[10..end]}$seconds$zone") ?? { fail bad_field(field) }
+    midnight + time.ns / 1000000
+}
+
+fn units(text: str) -> u64 {
+    let n: u64 = 0
+    for c in text.chars() { n = n + (if c > 65535 { 2 } else { 1 }) }
+    n
+}
+fn has(obj: std.json.Value, field: str) -> bool { obj.get_view(field).is_some() }
+fn field_text(obj: std.json.Value, field: str, limit: u64) -> str fails { ApiError } {
+    let .Some(v) = obj.get_view(field) else { return "" }
+    let text = v.as_str() ?? { fail bad_field(field) }
+    if units(text) > limit { fail bad_field(field) }
+    text
+}
+fn boolean(obj: std.json.Value, field: str, fallback: bool) -> bool fails { ApiError } {
+    let .Some(v) = obj.get_view(field) else { return fallback }
+    v.as_bool() ?? { fail bad_field(field) }
+}
+fn optional_date(obj: std.json.Value, field: str) -> Option<i64> fails { ApiError } {
+    let .Some(v) = obj.get_view(field) else { return .None }
+    if v.is_null() { return .None }
+    let s = v.as_str() ?? { fail bad_field(field) }
+    if s.is_empty() { return .None }
+    .Some(timestamp(s, field)?)
+}
+fn target_url(obj: std.json.Value) -> str fails { ApiError } {
+    let failure = invalid("INVALID_URL", "Invalid URL")
+    let url = (obj.get_view("url") ?? { fail failure }).as_str() ?? { fail failure }
+    let trimmed = url.trim()
+    if units(trimmed) > 8192 { fail failure }
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b < 32 || b == 127 { fail failure }
+    }
+    let parsed = std.url.parse(trimmed) ?? { fail failure }
+    if parsed.scheme != "http" && parsed.scheme != "https" { fail failure }
+    trimmed
+}
+fn reserved(code: str) -> bool {
+    match std.text.ascii_lower_str(code) {
+        "admin" | "api" | "assets" | "docs" | "favicon.ico" | "favicon.png" | "robots.txt" | "sitemap.xml" | "theme.js" => true,
+        _ => false,
+    }
+}
+fn custom_code(obj: std.json.Value) -> str fails { ApiError } {
+    let .Some(v) = obj.get_view("uniqueCode") else { return "" }
+    if v.is_null() { return "" }
+    let code = (v.as_str() ?? { fail invalid("INVALID_CODE", "Invalid uniqueCode") }).trim()
+    if code.is_empty() { return code }
+    if reserved(code) { fail invalid("RESERVED_CODE", "Short code is reserved") }
+    let valid = code.len() >= 3 && code.len() <= 32
+    for i in 0..code.len() {
+        let b = code.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != 45 && b != 95 { valid = false; break }
+    }
+    if !valid { fail invalid("INVALID_CODE", "uniqueCode must be 3-32 letters, numbers, underscores or hyphens") }
+    code
+}
+fn random_code() -> str needs { std.sys.Random } fails { ApiError } {
+    let alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    let code = ""
+    while code.len() < 6 {
+        let bytes = std.sys.Random.bytes(8) ?? { fail internal() }
+        for b in bytes {
+            if b < 248 {
+                let i = b.to_u64() % 62
+                code.push(alphabet[i..i+1])
+                if code.len() == 6 { break }
+            }
+        }
+    }
+    code
+}
+
+@derive(std.Json)
+struct Link {
+    id: i64, url: str, uniqueCode: str, shortUrl: str, remark: str, extendsStr: str,
+    isEnabled: bool, expiredAt: Option<str>, createdAt: str, updatedAt: str
+}
+fn date_param(value: Option<i64>) -> bsqlite.OwnedVal {
+    if value is .Some(ms) { return .Int(ms) }
+    .Null
+}
+fn stored_ms(value: bsqlite.OwnedVal) -> i64 fails { ApiError } {
+    let ms = value.as_i64() ?? { fail internal() }
+    if ms < -62167219200000 || ms > 253402300799999 { fail internal() }
+    ms
+}
+fn link_of(row: bsqlite.OutRow, domain: str) -> Link fails { ApiError } {
+    let code = row.vals[2].as_str() ?? { fail internal() }
+    let short = "$domain/$code"
+    Link {
+        id: row.vals[0].as_i64() ?? { fail internal() }, url: row.vals[1].as_str() ?? { fail internal() },
+        uniqueCode: code, shortUrl: short, remark: row.vals[3].as_str() ?? { fail internal() },
+        extendsStr: row.vals[4].as_str() ?? { fail internal() }, isEnabled: row.vals[5].as_i64() == .Some(1),
+        expiredAt: if row.vals[6].is_null() { .None } else { .Some(iso(stored_ms(row.vals[6])?)) },
+        createdAt: iso(stored_ms(row.vals[7])?), updatedAt: iso(stored_ms(row.vals[8])?)
+    }
+}

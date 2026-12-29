@@ -1,0 +1,117 @@
+namespace blood_short_url
+
+const COLUMNS: str = "id,url,uniqueCode,remark,extendsStr,isEnabled,expiredAt,createdAt,updatedAt"
+
+struct Cached { target: str, until: i64 }
+struct Cache { entries: std.OrderedMap<str,Cached> = std.OrderedMap.new<str,Cached>() }
+
+fn cached(mut cache: Cache, code: str, at: i64) -> Option<str> {
+    let .Some(hit) = cache.entries.remove(code) else { return .None }
+    if at >= hit.until { return .None }
+    let target = hit.target.clone()
+    cache.entries.insert(code.clone(), move hit)
+    .Some(target)
+}
+fn remember(mut cache: Cache, code: str, target: str, until: i64, capacity: u64) {
+    let _ = cache.entries.remove(code)
+    if cache.entries.len() >= capacity {
+        let oldest = try cache.entries.key_at(0)
+        if oldest is .Ok(first) { let _ = cache.entries.remove(first) }
+    }
+    cache.entries.insert(code.clone(), Cached { target: target.clone(), until })
+}
+fn destination(mut db: bsqlite.Database, mut cache: Cache, cfg: Config, code: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let at = now()
+    if cached(mut cache, code, at) is .Some(url) { return .Some(url) }
+    let found = db.query_params("SELECT url,expiredAt FROM Urls WHERE uniqueCode=? AND isDelete=0 AND isEnabled=1", [bsqlite.OwnedVal.text(code)]) ?? { fail internal() }
+    if found.rows.is_empty() { return .None }
+    let target = found.rows[0].vals[0].as_str() ?? { fail internal() }
+    let until = if cfg.ttl > 0 && cfg.ttl < 9000000000000000 { at + cfg.ttl * 1000 } else { std.i64.MAX }
+    if !found.rows[0].vals[1].is_null() {
+        let expires = stored_ms(found.rows[0].vals[1])?
+        if expires <= at { return .None }
+        until = std.num.min(until, expires)
+    }
+    remember(mut cache, code, target, until, cfg.capacity)
+    .Some(target)
+}
+fn find_link(mut db: bsqlite.Database, cfg: Config, code: str) -> Link needs { std.sys.Fs } fails { ApiError } {
+    let found = db.query_params("SELECT $COLUMNS FROM Urls WHERE uniqueCode=? AND isDelete=0", [bsqlite.OwnedVal.text(code)]) ?? { fail internal() }
+    if found.rows.is_empty() { fail missing() }
+    link_of(found.rows[0], cfg.domain)?
+}
+fn create_link(mut db: bsqlite.Database, cfg: Config, obj: std.json.Value) -> Link needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ApiError } {
+    if !obj.is_object() { fail invalid("INVALID_REQUEST", "Request body must be a JSON object") }
+    let url = target_url(obj)?
+    let remark = field_text(obj, "remark", 2000)?
+    let extra = field_text(obj, "extendsStr", 10000)?
+    let enabled = boolean(obj, "isEnabled", true)?
+    let expiry = optional_date(obj, "expiredAt")?
+    let custom = custom_code(obj)?
+    for _attempt in 0..5 {
+        let code = custom.clone()
+        if code.is_empty() {
+            for _draw in 0..10 {
+                let candidate = random_code()?
+                if reserved(candidate) { continue }
+                let taken = db.query_params("SELECT id FROM Urls WHERE uniqueCode=?", [bsqlite.OwnedVal.text(candidate)]) ?? { fail internal() }
+                if taken.rows.is_empty() { code = candidate; break }
+            }
+            if code.is_empty() { fail internal() }
+        }
+        let at = now()
+        let insert = try db.exec_params("INSERT INTO Urls(url,uniqueCode,remark,extendsStr,isEnabled,isDelete,expiredAt,createdAt,updatedAt) VALUES(?,?,?,?,?,0,?,?,?)", [
+            bsqlite.OwnedVal.text(url), bsqlite.OwnedVal.text(code),
+            bsqlite.OwnedVal.text(remark), bsqlite.OwnedVal.text(extra), bsqlite.OwnedVal.bool(enabled), date_param(expiry),
+            bsqlite.OwnedVal.Int(at), bsqlite.OwnedVal.Int(at)])
+        if insert.is_ok() { return find_link(mut db, cfg, code)? }
+        if insert.err() != .Some(bsqlite.Error.Constraint) { fail internal() }
+        let taken = db.query_params("SELECT id FROM Urls WHERE uniqueCode=?", [bsqlite.OwnedVal.text(code)]) ?? { fail internal() }
+        if taken.rows.is_empty() { fail internal() }
+        if !custom.is_empty() { fail ApiError { status: 409, code: "CODE_TAKEN", msg: "短码已被占用" } }
+    }
+    fail internal()
+}
+
+struct Patch { sql: str, params: Vec<bsqlite.OwnedVal> }
+fn patch_values(obj: std.json.Value) -> Patch needs { std.sys.Clock } fails { ApiError } {
+    if !obj.is_object() { fail invalid("INVALID_REQUEST", "Request body must be a JSON object") }
+    for key in ["uniqueCode", "shortUrl"] {
+        if has(obj,key) { fail invalid("INVALID_FIELD", "$key is immutable") }
+    }
+    let sql = "UPDATE Urls SET updatedAt=?"
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(now())]
+    if has(obj,"url") {
+        sql.push(",url=?")
+        params.push(bsqlite.OwnedVal.text(target_url(obj)?))
+    }
+    for key in ["remark", "extendsStr"] {
+        if has(obj,key) {
+            sql.push(",$key=?")
+            params.push(bsqlite.OwnedVal.text(field_text(obj,key,if key == "remark" { 2000 } else { 10000 })?))
+        }
+    }
+    if has(obj,"isEnabled") {
+        sql.push(",isEnabled=?")
+        params.push(bsqlite.OwnedVal.bool(boolean(obj,"isEnabled",true)?))
+    }
+    if has(obj,"expiredAt") {
+        sql.push(",expiredAt=?")
+        params.push(date_param(optional_date(obj,"expiredAt")?))
+    }
+    if params.len() == 1 { fail invalid("NO_FIELDS_TO_UPDATE","No fields to update") }
+    sql.push(" WHERE isDelete=0 AND uniqueCode=?")
+    Patch { sql, params }
+}
+fn apply_patch(mut db: bsqlite.Database, mut cache: Cache, mut patch: Patch, code: str) -> bool needs { std.sys.Fs } fails { ApiError } {
+    patch.params.push(bsqlite.OwnedVal.text(code))
+    let count = db.exec_params(patch.sql, patch.params) ?? { fail internal() }
+    let _ = cache.entries.remove(code)
+    count == 1
+}
+fn delete_link(mut db: bsqlite.Database, mut cache: Cache, code: str) needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let count = db.exec_params("UPDATE Urls SET isDelete=1,isEnabled=0,updatedAt=? WHERE uniqueCode=? AND isDelete=0", [bsqlite.OwnedVal.Int(now()),bsqlite.OwnedVal.text(code)]) ?? { fail internal() }
+    let _ = cache.entries.remove(code)
+    if count == 0 { fail missing() }
+}
+

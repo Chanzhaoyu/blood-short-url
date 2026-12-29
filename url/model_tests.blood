@@ -1,0 +1,14 @@
+namespace blood_short_url
+
+test "HTTP dates retain calendar boundaries and UTF16 limits" {
+    assert iso(timestamp("2026-12-29T00:00:00.123+08:00", "date")?) == "2026-12-28T16:00:00.123Z"
+    assert iso(timestamp("1969-12-31T23:59:59.999Z", "date")?) == "1969-12-31T23:59:59.999Z"
+    assert (try timestamp("2026-02-29", "date")).is_err()
+    assert units("中𐐷") == 3
+    let ok_obj = std.json.Value.parse("{\"url\":\"https://example.com/a\"}")?
+    assert target_url(ok_obj)? == "https://example.com/a"
+    let ctl_obj = std.json.Value.parse("{\"url\":\"https://example.com/a\\u007fb\"}")?
+    assert (try target_url(ctl_obj)).is_err()
+    let legacy_date = bsqlite.OwnedVal.text("2026-01-01T00:00:00Z")
+    assert (try stored_ms(legacy_date)).is_err()
+}

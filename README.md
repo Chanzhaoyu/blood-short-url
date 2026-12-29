@@ -1,0 +1,177 @@
+# Blood Short URL
+
+用 **Blood** 编写的轻量短链 HTTP 服务：SQLite 持久化、进程内 LRU 缓存、公开短链跳转，以及受 `Secret-key` 保护的管理 API。
+
+- 单一可执行文件部署
+- 绑定参数 SQLite 读写，非生产首次启动自动初始化表结构
+- 自定义短码与自动 6 位 Base62 短码
+- 启停、到期时间、软删除
+- `Secret-key` 请求头鉴权
+- 进程内 LRU 缓存（TTL + 容量上限）
+
+## 快速开始
+
+需要 Blood 工具链与 Clang（`package.lock` 锁定 Blood `v0.0.26`）。
+
+```sh
+# 准备配置（必填）
+cp .env.example .env
+
+# 检查并测试
+blood check
+blood test
+
+# 构建并启动
+blood build --release blood_short_url.main -o release/short-url
+./release/short-url
+```
+
+服务读取当前工作目录下的 `.env`。启动成功时 stderr 输出 `Short URL API listening on 127.0.0.1:9031`；`Ctrl-C` 或 `SIGTERM` 优雅退出。
+
+## 配置
+
+配置文件为当前工作目录下的 `.env`（必填，格式见 `.env.example`）。缺少文件、解析错误或非法配置值时向 stderr 输出原因并以非零状态退出，不回显敏感值。
+
+| 键 | 默认值 | 说明 |
+|---|---|---|
+| `DATABASE_URL` | 无（必填） | `file:<path>` 形式，不接受查询参数或片段 |
+| `SECRET_KEY` | `SECRET_KEY` | 管理 API 的 `Secret-key` 请求头值；生产环境拒绝弱密钥、示例占位值与过短值（至少 8 位） |
+| `DOMAIN` | `http://localhost:<PORT>` | 生成 `shortUrl` 的基础地址；自动补全协议并去除末尾斜杠，仅接受不含路径、查询、片段和用户信息的 origin |
+| `HOST` | `127.0.0.1` | 监听地址；非生产环境仅允许 `127.0.0.1` 或 `localhost` |
+| `PORT` | `9031` | 监听端口，范围 1–65535 |
+| `CACHE_TTL` | `7200` | 跳转缓存默认 TTL（秒），非负整数；`0` 表示不设置默认上限 |
+| `CACHE_MAX_KEYS` | `5000` | 缓存最大条目数，整数，最小 1 |
+| `NODE_ENV` | 未设置 | 仅 `production` 启用生产约束 |
+
+### SQLite 初始化
+
+- **非生产环境**：`DATABASE_URL` 指向的 SQLite 文件不存在时，首次启动自动创建文件、`Urls` 表和唯一索引（父目录必须已存在）。
+- **生产环境（`NODE_ENV=production`）**：不会创建数据库；要求绝对路径的普通文件已存在（硬链接数为 1）且包含 `Urls` 表，否则启动失败。
+- **已有数据库**：目标文件必须是普通文件且硬链接数为 1；仅支持当前第一版 `Urls` 表结构，不执行迁移或补建，缺少所需列时启动失败。
+
+## 构建与部署
+
+```sh
+blood build --release blood_short_url.main -o release/short-url
+```
+
+`release/` 是约定的构建输出目录，已加入 `.gitignore`。部署时将 `release/short-url` 与 `.env` 放到同一目录，并在该目录运行：
+
+```sh
+./short-url
+```
+
+## 日志
+
+日志通过 `std.sys.Stdio.eprintln` 输出到 stderr：
+
+- 启动监听地址
+- 配置加载错误
+- 500 内部错误：`Internal request failure: <code>` / `Redirect storage failure: <code>`
+
+需要留存日志时由外部重定向，例如 `./short-url 2>>short-url.log`。
+
+## API
+
+管理接口必须携带 `Secret-key: <SECRET_KEY>` 请求头。
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /{uniqueCode}` | 公开跳转：有效短链返回 302 与原始 `Location`；其他情况返回 404 HTML |
+| `POST /api/url/shorten` | 创建短链，返回 201 |
+| `GET /api/url/page` | 筛选并分页列出短链 |
+| `GET /api/url/{uniqueCode}` | 查询未删除短链 |
+| `GET /api/url/{uniqueCode}/detail` | 与上一接口等价 |
+| `PATCH /api/url/{uniqueCode}` | 修改短链 |
+| `PATCH /api/url/{uniqueCode}/detail` | 与上一接口等价 |
+| `DELETE /api/url/{uniqueCode}` | 软删除并停用 |
+
+### 响应信封
+
+```json
+{"data": {"id": 1, "url": "https://example.com/", "uniqueCode": "example", "shortUrl": "http://localhost:9031/example", "remark": "", "extendsStr": "", "isEnabled": true, "expiredAt": null, "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z"}, "msg": "生成成功", "status": "Success"}
+```
+
+列表成功响应在顶层额外包含 `count`。失败响应：
+
+```json
+{"data": null, "status": "Fail", "code": "CODE_TAKEN", "msg": "短码已被占用"}
+```
+
+### 创建示例
+
+```sh
+curl -X POST http://127.0.0.1:9031/api/url/shorten \
+  -H 'Secret-key: replace-with-a-long-random-secret' \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://example.com/hello","uniqueCode":"hello","remark":"示例"}'
+```
+
+字段：
+
+- `url`：必填，仅接受 `http` / `https`，trim 后最多 8192 个 UTF-16 单元。
+- `uniqueCode`：可选，留空自动生成 6 位 Base62 短码；自定义码为 3–32 位字母、数字、`_` 或 `-`，不能是保留字或已占用的码。
+- `remark`：可选，最多 2000；`extendsStr`：可选，最多 10000。
+- `isEnabled`：可选布尔，默认 `true`。
+- `expiredAt`：可选，UTC ISO 字符串或日期，支持时区偏移；`null` / 空串表示永久有效。
+
+### 查询与筛选
+
+`GET /api/url/page` 支持：
+
+- `q`：在目标 URL、当前域名短链、短码和备注中做 ASCII 不区分大小写的字面搜索（最多 200），不会把 `%`、`_` 当通配符。
+- `createdAtFrom` / `createdAtUntil`、`expiredAtFrom` / `expiredAtUntil`：左闭右开时间范围。
+- `limit`：默认 10，最大 100。
+- `page`：从 1 开始的页码，最大 1,000,000；`page` 优先。
+- `offset`：从 0 开始的行偏移，最大 1,000,000；未提供 `page` 时生效。
+
+列表默认按 `createdAt`、`id` 降序排列，仅包含未软删除的短链。查询串编码非法时返回 400 `INVALID_QUERY`。
+
+### 修改短链
+
+`PATCH /api/url/{uniqueCode}` 可修改 `url`、`remark`、`extendsStr`、`isEnabled`、`expiredAt`。`uniqueCode` 与 `shortUrl` 不可修改；至少提供一个可更新字段。写入后失效对应跳转缓存。
+
+### 删除
+
+`DELETE /api/url/{uniqueCode}` 执行软删除并停用，成功后该短码不再公开跳转，查询详情返回 404。
+
+## 行为说明
+
+- **跳转判定**：未删除、已启用且未到期（`expiredAt` 为空或严格大于当前时间）才跳转。
+- **短链域名**：`shortUrl` 与按域名搜索均使用当前 `DOMAIN`。
+- **缓存**：LRU 命中会刷新最近使用顺序但不延长到期时间；缓存有效期同时受 `CACHE_TTL` 和短链到期时间限制。
+- **并发模型**：服务由单线程事件循环处理；`App.Live` 通过 `Mutex<Service>` 访问 SQLite 与缓存，无跨线程竞争。
+- **持久化**：使用 `bsqlite` 参数绑定；时间列统一存储毫秒整数。
+
+## 项目结构
+
+单包 Blood 项目：`package.blood` 所在目录即包根目录，内部子目录保持命名空间 `blood_short_url`；测试为与源文件同目录的 `*_tests.blood`，`blood build` 时自动跳过。
+
+```text
+.
+├── app.blood               # HTTP 路由、启动、SQLite 初始化
+├── auth/
+│   ├── auth.blood          # .env 配置加载、域名归一化、Secret-key 鉴权
+│   └── auth_tests.blood    # 鉴权与配置校验测试
+├── url/
+│   ├── links.blood         # 缓存与短链创建、更新、删除
+│   ├── links_tests.blood   # LRU 缓存与 SQLite 生命周期测试
+│   ├── filters.blood       # 列表筛选与分页
+│   ├── filters_tests.blood # 筛选 SQL 与分页参数测试
+│   ├── model.blood         # 数据模型、校验与 JSON 响应
+│   └── model_tests.blood   # 日期、URL 与长度边界测试
+├── .env.example            # 配置模板
+├── .gitignore
+├── AGENTS.md               # 仓库开发约定
+├── LICENSE                 # MIT 许可证
+├── README.md
+├── package.blood           # 包入口、工具链、依赖与能力授权
+├── package.lock            # Blood 依赖锁定
+└── release/                # 构建输出目录（已忽略）
+```
+
+测试统一通过 `blood test` 运行。
+
+## 许可证
+
+本项目采用 [MIT License](LICENSE)。

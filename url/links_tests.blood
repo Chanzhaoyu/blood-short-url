@@ -1,0 +1,48 @@
+namespace blood_short_url
+
+test "LRU hit refreshes position but not expiry" {
+    let cache = Cache {}
+    remember(mut cache,"a","first",5,2)
+    remember(mut cache,"b","second",10,2)
+    assert cached(mut cache,"a",4) == .Some("first")
+    remember(mut cache,"c","third",10,2)
+    assert cached(mut cache,"b",4).is_none()
+    assert cached(mut cache,"a",5).is_none()
+}
+
+test "link lifecycle, cache invalidation and expiry through SQLite" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let db = bsqlite.Database.open_rw("/links.db")?
+        defer bsqlite.Database.close(move db)
+        let cfg = Config {
+            database_url: "file:/links.db", domain: "https://s.test", host: "127.0.0.1",
+            port: 9031, ttl: 60, capacity: 10, secret: "test-secret", production: false,
+        }
+        db_init(mut db, cfg)?
+        let cache = Cache {}
+        let link = create_link(mut db, cfg, std.json.Value.parse("{\"url\":\"https://example.com/a\",\"uniqueCode\":\"abc\"}")?)?
+        assert link.uniqueCode == "abc" && link.shortUrl == "https://s.test/abc"
+        assert destination(mut db, mut cache, cfg, "abc")? == .Some("https://example.com/a")
+        let duplicate = try create_link(mut db, cfg, std.json.Value.parse("{\"url\":\"https://example.com/b\",\"uniqueCode\":\"abc\"}")?)
+        let duplicate_status: u16 = match duplicate { .Err(e) => e.status, .Ok(_) => 0 }
+        assert duplicate_status == 409
+        let disable = patch_values(std.json.Value.parse("{\"isEnabled\":false}")?)?
+        assert apply_patch(mut db, mut cache, mut disable, "abc")?
+        assert destination(mut db, mut cache, cfg, "abc")?.is_none()
+        let enable = patch_values(std.json.Value.parse("{\"isEnabled\":true}")?)?
+        assert apply_patch(mut db, mut cache, mut enable, "abc")?
+        assert destination(mut db, mut cache, cfg, "abc")? == .Some("https://example.com/a")
+        delete_link(mut db, mut cache, "abc")?
+        assert destination(mut db, mut cache, cfg, "abc")?.is_none()
+        assert (try find_link(mut db, cfg, "abc")).is_err()
+        let expired = create_link(mut db, cfg, std.json.Value.parse("{\"url\":\"https://example.com/e\",\"uniqueCode\":\"exp\",\"expiredAt\":\"1970-01-01T00:00:00Z\"}")?)?
+        assert expired.expiredAt == .Some("1970-01-01T00:00:00.000Z")
+        assert destination(mut db, mut cache, cfg, "exp")?.is_none()
+        let auto = create_link(mut db, cfg, std.json.Value.parse("{\"url\":\"https://example.com/auto\"}")?)?
+        assert auto.uniqueCode.len() == 6
+        let pairs: Vec<(str,str)> = [("q","auto")]
+        let listed = page_links(mut db, cfg, pairs)?
+        assert listed.status == 200
+    }
+}
+

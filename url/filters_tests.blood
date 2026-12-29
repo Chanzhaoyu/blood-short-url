@@ -1,0 +1,15 @@
+namespace blood_short_url
+
+test "filter validates range and binds literal search" {
+    let pairs: Vec<(str,str)> = [("q","%"),("createdAtFrom","2026-01-01"),("createdAtUntil","2026-01-02")]
+    let f = query_filter(pairs,"https://s.test")?
+    assert f.sql.contains("instr(lower(url),lower(?))") && f.params.len() == 7
+    let bad: Vec<(str,str)> = [("createdAtFrom","2026-01-02"),("createdAtUntil","2026-01-01")]
+    assert (try query_filter(bad,"")).is_err()
+    let huge: Vec<(str,str)> = [("limit","999999999999999999999999999")]
+    assert positive(huge,"limit",10,100) == 100
+    assert positive([("limit","0")],"limit",10,100) == 10
+    assert clamped([("offset","0")],"offset",0,0,1000000) == 0
+    assert clamped([("offset","12")],"offset",0,0,1000000) == 12
+    assert clamped([("offset","-1")],"offset",0,0,1000000) == 0
+}

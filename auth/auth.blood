@@ -1,0 +1,108 @@
+namespace blood_short_url
+
+struct Config {
+    database_url: str, domain: str, host: str, port: u16, ttl: i64, capacity: u64, secret: str, production: bool,
+}
+
+fn auth_env(snap: config.Snapshot, name: str, fallback: str) -> str {
+    let value = (snap.get_str(name) ?? "").trim()
+    if value.is_empty() { fallback.clone() } else { value }
+}
+fn auth_number(snap: config.Snapshot, name: str, fallback: i64) -> i64 fails { std.sys.IoError } {
+    let value = auth_env(snap, name, "")
+    if value.is_empty() { return fallback }
+    std.num.parse_i64(value) ?? { fail std.sys.IoError { kind: .Denied, path: name.clone() } }
+}
+fn auth_domain(raw: str) -> str {
+    let value = raw.trim().clone()
+    if value.is_empty() { return value }
+    let end = value.len()
+    while end > 0 && value.byte(end-1) == 47 { end -= 1 }
+    if end == 0 { return value }
+    let normalized = value[0..end].clone()
+    let lower = std.text.ascii_lower_str(normalized)
+    if lower.starts_with("http://") || lower.starts_with("https://") { return normalized }
+    let host = std.text.ascii_lower_str(normalized.split("/")[0])
+    let name = host.split(":")[0]
+    let local = name == "localhost" || name == "127.0.0.1" || name == "0.0.0.0" || host.starts_with("[::1]")
+    let prefix = if local { "http://" } else { "https://" }
+    "${prefix}${normalized}"
+}
+fn valid_domain(domain: str) -> bool {
+    let parsed = std.url.parse(domain) ?? { return false }
+    if parsed.scheme != "http" && parsed.scheme != "https" { return false }
+    if parsed.host.is_empty() || !parsed.userinfo.is_empty() { return false }
+    if !parsed.path.is_empty() && parsed.path != "/" { return false }
+    parsed.query.is_none() && parsed.fragment.is_none()
+}
+fn serve_address(host: str) -> Option<u32> {
+    if host == "127.0.0.1" || host == "localhost" { return .Some(2130706433) }
+    if host == "0.0.0.0" { return .Some(0) }
+    let parts = host.split(".")
+    if parts.len() != 4 { return .None }
+    let result: u32 = 0
+    for part in parts {
+        if part.is_empty() || part.len() > 3 { return .None }
+        let byte = std.num.parse_u64(part) ?? { return .None }
+        if byte > 255 { return .None }
+        result = result * 256 + byte.to_u32()
+    }
+    .Some(result)
+}
+fn weak(value: str, minimum: u64) -> bool {
+    let upper = std.text.ascii_upper_str(value)
+    upper.len() < minimum || upper == "SECRET_KEY" || upper == "YOUR_SECRET_KEY" || upper == "CHANGE_ME" || upper == "CHANGEME" || upper.starts_with("YOUR_") || upper.starts_with("REPLACE-") || upper.starts_with("REPLACE_")
+}
+// 唯一配置来源：当前工作目录下的 .env（必填）
+fn load_settings() -> config.Snapshot needs { std.sys.Fs } fails { config.Error } {
+    let loader: config.Loader = config.Loader.new().with_dotenv_file(".env")
+    loader.finish()?
+}
+fn settings_from(snap: config.Snapshot) -> Config fails { std.sys.IoError } {
+    let production = (snap.get_str("NODE_ENV") ?? "") == "production"
+    let host = auth_env(snap, "HOST", "127.0.0.1")
+    if serve_address(host) is .None { fail std.sys.IoError { kind: .Denied, path: "HOST" } }
+    if !production && host != "127.0.0.1" && host != "localhost" {
+        fail std.sys.IoError { kind: .Denied, path: "HOST requires NODE_ENV=production" }
+    }
+    let port = auth_number(snap, "PORT", 9031)?
+    if port < 1 || port > 65535 { fail std.sys.IoError { kind: .Denied, path: "PORT" } }
+    let secret = auth_env(snap, "SECRET_KEY", "SECRET_KEY")
+    if production && weak(secret, 8) { fail std.sys.IoError { kind: .Denied, path: "SECRET_KEY" } }
+    let domain = auth_domain(auth_env(snap, "DOMAIN", "http://localhost:$port"))
+    if !valid_domain(domain) { fail std.sys.IoError { kind: .Denied, path: "DOMAIN" } }
+    let database_url = (snap.get_str("DATABASE_URL") ?? "").trim()
+    if database_url.is_empty() { fail std.sys.IoError { kind: .Denied, path: "DATABASE_URL" } }
+    let ttl = std.num.max(0i64, auth_number(snap, "CACHE_TTL", 7200)?)
+    let capacity = std.num.max(1i64, auth_number(snap, "CACHE_MAX_KEYS", 5000)?).to_u64()
+    Config { database_url, domain, host, port: port.to_u16(), ttl, capacity, secret, production }
+}
+fn load_config() -> Config needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let snap = try {
+        load_settings()?
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("${err}")
+            fail std.sys.IoError { kind: .Denied, path: "config" }
+        }
+    }
+    try {
+        settings_from(snap)?
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("${err}")
+            fail std.sys.IoError { kind: .Denied, path: "config" }
+        }
+    }
+}
+fn safely_equal(left: str, right: str) -> bool {
+    let l = std.crypto.sha256(left)
+    let r = std.crypto.sha256(right)
+    std.crypto.ct_eq_fixed(l, r)
+}
+// The only management authentication now is an exact Secret-key header.
+fn protect(cfg: Config, req: http.Request) -> Option<http.Response> {
+    let .Some(key) = req.header("secret-key") else { return .Some(error(401,"AUTH_REQUIRED","Unauthorized")) }
+    if !safely_equal(key, cfg.secret) { return .Some(error(401,"AUTH_REQUIRED","Unauthorized")) }
+    .None
+}

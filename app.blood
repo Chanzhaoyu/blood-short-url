@@ -1,0 +1,155 @@
+namespace blood_short_url
+
+struct Service { cfg: Config, db: bsqlite.Database, cache: Cache = Cache {} }
+
+fn parse_body(req: http.Request) -> std.json.Value fails { ApiError } {
+    let body = std.json.Value.parse_bytes(req.body_bytes()) ?? { fail invalid("INVALID_REQUEST", "Invalid JSON body") }
+    if !body.is_object() { fail invalid("INVALID_REQUEST", "Request body must be a JSON object") }
+    body
+}
+
+fn handle_api(mut s: Service, req: http.Request, id: u32) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    if protect(s.cfg, req) is .Some(denied) { return denied }
+    let outcome = try api_operation(mut s, req, id)
+    match outcome {
+        .Ok(response) => response,
+        .Err(e) => {
+            if e.status >= 500 { std.sys.Stdio.eprintln("Internal request failure: ${e.code}") }
+            error(e.status, e.code, e.msg)
+        }
+    }
+}
+fn api_operation(mut s: Service, req: http.Request, id: u32) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ApiError } {
+    if id == 1 {
+        page_links(mut s.db, s.cfg, query_pairs(req)?)?
+    } else if id == 2 {
+        let link = create_link(mut s.db, s.cfg, parse_body(req)?)?
+        let response = success(std.json.encode(link), "生成成功")
+        response.status = 201
+        response
+    } else {
+        let code = req.param(0) ?? ""
+        if id == 3 || id == 6 {
+            success(std.json.encode(find_link(mut s.db, s.cfg, code)?), "操作成功")
+        } else if id == 4 || id == 7 {
+            let patch = patch_values(parse_body(req)?)?
+            if !apply_patch(mut s.db, mut s.cache, mut patch, code)? { fail missing() }
+            success(std.json.encode(find_link(mut s.db, s.cfg, code)?), "更新成功")
+        } else if id == 5 {
+            delete_link(mut s.db, mut s.cache, code)?
+            success("null", "删除成功")
+        } else {
+            fail internal()
+        }
+    }
+}
+
+fn html_not_found() -> http.Response {
+    http.Response.text(404, "<!doctype html><meta charset=utf-8><title>404</title><h1>Not Found</h1>").with_content_type("text/html; charset=utf-8")
+}
+
+fn handle_request(mut s: Service, mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let id = req.route_id
+    if id >= 1 && id <= 7 { return handle_api(mut s, req, id) }
+    if id == 8 {
+        let code = req.param(0) ?? ""
+        let found = match try destination(mut s.db, mut s.cache, s.cfg, code) {
+            .Ok(value) => value,
+            .Err(e) => {
+                if e.status >= 500 { std.sys.Stdio.eprintln("Redirect storage failure: ${e.code}") }
+                return http.Response.text(500, "Internal Server Error")
+            }
+        }
+        if found is .Some(url) { return http.Response.empty(302).with_header("Location", url) }
+        return html_not_found()
+    }
+    let path = std.text.from_utf8_slice(req.path()) ?? ""
+    let api_path = path == "/api" || path.starts_with("/api/")
+    if req.match_status == 405 {
+        if api_path {
+            let denied = error(405, "METHOD_NOT_ALLOWED", "Method Not Allowed")
+            return denied.with_header("Allow", req.allow)
+        }
+        return http.Response.wrong_method(req.allow)
+    }
+    if api_path { return error(404, "NOT_FOUND", "Not Found") }
+    html_not_found()
+}
+
+fn release_state(move state: std.sync.Mutex<Service>) needs { std.sys.Fs } {
+    let service = std.sync.Mutex.into_inner(move state)
+    let Service { db, .. } = move service
+    bsqlite.Database.close(move db)
+}
+
+layer App.Live(move state: std.sync.Mutex<Service>): http.App needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    defer release_state(move state)
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/url/page", 1)?
+        b.add(.Post, "/api/url/shorten", 2)?
+        b.add(.Get, "/api/url/{uniqueCode}", 3)?
+        b.add(.Patch, "/api/url/{uniqueCode}", 4)?
+        b.add(.Delete, "/api/url/{uniqueCode}", 5)?
+        b.add(.Get, "/api/url/{uniqueCode}/detail", 6)?
+        b.add(.Patch, "/api/url/{uniqueCode}/detail", 7)?
+        b.add(.Get, "/{uniqueCode}", 8)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        std.sync.Mutex.with(state, |mut s| -> http.Response { handle_request(mut s, mut req) })
+    }
+}
+
+fn db_init(mut db: bsqlite.Database, cfg: Config) -> () needs { std.sys.Fs } fails { ApiError } {
+    let present = db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='Urls'") ?? { fail internal() }
+    if present.rows.is_empty() {
+        if cfg.production { fail ApiError { status: 500, code: "DATABASE_MISSING", msg: "Database is not initialized" } }
+        let _ = db.exec("CREATE TABLE IF NOT EXISTS \"Urls\" (\"id\" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, \"url\" TEXT NOT NULL, \"uniqueCode\" TEXT NOT NULL, \"remark\" TEXT NOT NULL, \"extendsStr\" TEXT NOT NULL, \"isEnabled\" BOOLEAN NOT NULL DEFAULT true, \"isDelete\" BOOLEAN NOT NULL DEFAULT false, \"expiredAt\" INTEGER, \"createdAt\" INTEGER NOT NULL, \"updatedAt\" INTEGER NOT NULL)") ?? { fail internal() }
+        let _ = db.exec("CREATE UNIQUE INDEX IF NOT EXISTS \"Urls_uniqueCode_key\" ON \"Urls\"(\"uniqueCode\")") ?? { fail internal() }
+    } else {
+        let _ = db.query("SELECT id,url,uniqueCode,remark,extendsStr,isEnabled,isDelete,expiredAt,createdAt,updatedAt FROM Urls LIMIT 0") ?? { fail internal() }
+    }
+}
+
+fn open_database(cfg: Config) -> bsqlite.Database needs { std.sys.Fs } fails { std.sys.IoError, bsqlite.Error, ApiError } {
+    let denied = std.sys.IoError { kind: .Denied, path: "DATABASE_URL" }
+    let raw = cfg.database_url.clone()
+    if !raw.starts_with("file:") { fail denied }
+    let path = raw[5..].clone()
+    if path.is_empty() || path.contains("?") || path.contains("#") { fail denied }
+    if cfg.production && !path.starts_with("/") { fail denied }
+    let resolved = std.path.normalize(path)
+    let exists = false
+    match try std.sys.Fs.lstat(resolved) {
+        .Ok(meta) => {
+            if meta.kind != .File || meta.nlink != 1 { fail denied }
+            exists = true
+        }
+        .Err(e) => if e.kind != .NotFound { fail e },
+    }
+    if cfg.production && !exists { fail denied }
+    let db = bsqlite.Database.open_rw(resolved)?
+    match try db_init(mut db, cfg) {
+        .Ok(_) => {},
+        .Err(e) => { bsqlite.Database.close(move db); fail e },
+    }
+    db
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict, bsqlite.Error, ApiError } {
+    provide { std.sys.Host } {
+        let cfg = load_config()?
+        let host = cfg.host.clone()
+        let port = cfg.port
+        let address = serve_address(host) ?? { fail std.sys.IoError { kind: .Denied, path: "HOST" } }
+        let listener = http.listen_on(address, port)?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { signals.close() ?? () }
+        let db = open_database(cfg)?
+        let state = std.sync.Mutex.new(Service { cfg, db: move db })
+        std.sys.Stdio.eprintln("Short URL API listening on ${host}:${port}")
+        provide { App.Live(move state) } {
+            http.serve_on_signals(listener, signals, http.ServeOptions { tick_ms: .Some(100), drain_ms: 12000 }, { _ms => .Continue })?
+        }
+    }
+}
