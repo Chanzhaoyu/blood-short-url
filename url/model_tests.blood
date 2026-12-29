@@ -13,6 +13,7 @@ test "HTTP dates retain calendar boundaries and UTF16 limits" {
     assert (try stored_ms(legacy_date)).is_err()
     let health_code = std.json.Value.parse("{\"uniqueCode\":\"health\"}")?
     assert (try custom_code(health_code)).is_err()
+    assert reserved("openapi.json") && reserved("docs") && reserved("admin")
 }
 
 test "URLs are canonicalized to ASCII with punycode and existing escapes preserved" {

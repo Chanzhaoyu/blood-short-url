@@ -98,6 +98,8 @@ PORT=9031
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /health` | 公开健康检查，不要求 `Secret-key`；SQLite 可用时返回 200，否则返回 503 |
+| `GET /openapi.json` | 公开的 OpenAPI 3.0.3 文档，包含全部接口、鉴权与错误结构 |
+| `GET /docs` | 公开的静态接口说明页与 curl 示例，不依赖外部 CDN |
 | `GET /{uniqueCode}` | 公开跳转：有效短链返回 302 与原始 `Location`；其他情况返回 404 HTML |
 | `POST /api/url/shorten` | 创建短链，返回 201 |
 | `GET /api/url/page` | 筛选并分页列出短链 |
@@ -131,7 +133,12 @@ curl -i http://127.0.0.1:9031/health
 {"status":"ok"}
 ```
 
-SQLite 查询失败时返回 `503` 与 `{"status":"fail","code":"DATABASE_UNAVAILABLE"}`，同时向 stderr 输出错误日志。`HEAD /health` 同样可用；`health` 是保留短码，不能用于创建短链。
+SQLite 查询失败时返回 `503` 与 `{"status":"fail","code":"DATABASE_UNAVAILABLE"}`，同时向 stderr 输出错误日志。`HEAD /health` 同样可用；`health`、`docs`、`openapi.json`、`admin` 等是保留短码，不能用于创建短链。
+
+### 接口文档
+
+- `GET /openapi.json`：OpenAPI 3.0.3 JSON，覆盖健康检查、短链跳转和全部管理接口，声明 `Secret-key` 鉴权与统一错误信封。
+- `GET /docs`：静态 HTML 文档，展示接口说明、响应结构和 curl 示例，不加载外部 CDN。
 
 ### 创建示例
 

@@ -92,3 +92,18 @@ test "init creates missing parent directories for relative database paths" {
         assert std.sys.Fs.exists("data/nested/short-url.db")?
     }
 }
+
+test "docs and openapi expose complete API metadata" {
+    let openapi = openapi_page()
+    assert openapi.status == 200 && openapi.content_type == "application/json; charset=utf-8"
+    let parsed = std.json.Value.parse(OPENAPI_DOCUMENT.clone())?
+    assert parsed.is_object()
+    for path in ["/health", "/api/url/page", "/api/url/shorten", "/api/url/{uniqueCode}", "/api/url/{uniqueCode}/detail", "/{uniqueCode}", "/openapi.json", "/docs"] {
+        assert OPENAPI_DOCUMENT.contains("\"$path\"")
+    }
+    assert OPENAPI_DOCUMENT.contains("\"Secret-key\"") && OPENAPI_DOCUMENT.contains("\"Error\"")
+    let page = docs_page()
+    assert page.status == 200 && page.content_type == "text/html; charset=utf-8"
+    assert page.headers.contains("Content-Security-Policy")
+    assert DOCS_HTML.contains("/api/url/shorten") && DOCS_HTML.contains("curl") && DOCS_HTML.contains("Secret-key")
+}
