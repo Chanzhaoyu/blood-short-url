@@ -186,25 +186,29 @@ fn release_state(move state: std.sync.Mutex<Service>) needs { std.sys.Fs } {
     bsqlite.Database.close(move db)
 }
 
+fn register_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/api/url/page", 1)?
+    b.add(.Post, "/api/url/shorten", 2)?
+    b.add(.Get, "/api/url/{uniqueCode}", 3)?
+    b.add(.Patch, "/api/url/{uniqueCode}", 4)?
+    b.add(.Delete, "/api/url/{uniqueCode}", 5)?
+    b.add(.Get, "/api/url/{uniqueCode}/detail", 6)?
+    b.add(.Patch, "/api/url/{uniqueCode}/detail", 7)?
+    b.add(.Get, "/{uniqueCode}", 8)?
+    b.add(.Get, "/health", 9)?
+    b.add(.Get, "/docs", 10)?
+    b.add(.Get, "/openapi.json", 11)?
+    b.add(.Get, "/admin", 12)?
+    b.add(.Post, "/api/auth/login", 13)?
+    b.add(.Post, "/api/auth/logout", 14)?
+    b.add(.Get, "/admin/*path", 15)?
+    b.add(.Get, "/assets/*path", 16)?
+}
+
 layer App.Live(move state: std.sync.Mutex<Service>): http.App needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     defer release_state(move state)
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Get, "/api/url/page", 1)?
-        b.add(.Post, "/api/url/shorten", 2)?
-        b.add(.Get, "/api/url/{uniqueCode}", 3)?
-        b.add(.Patch, "/api/url/{uniqueCode}", 4)?
-        b.add(.Delete, "/api/url/{uniqueCode}", 5)?
-        b.add(.Get, "/api/url/{uniqueCode}/detail", 6)?
-        b.add(.Patch, "/api/url/{uniqueCode}/detail", 7)?
-        b.add(.Get, "/{uniqueCode}", 8)?
-        b.add(.Get, "/health", 9)?
-        b.add(.Get, "/docs", 10)?
-        b.add(.Get, "/openapi.json", 11)?
-        b.add(.Get, "/admin", 12)?
-        b.add(.Post, "/api/auth/login", 13)?
-        b.add(.Post, "/api/auth/logout", 14)?
-        b.add(.Get, "/admin/*path", 15)?
-        b.add(.Get, "/assets/*path", 16)?
+        register_routes(mut b)?
     }
     fn handle(mut req: http.Request) -> http.Response {
         std.sync.Mutex.with(state, |mut s| -> http.Response { handle_request(mut s, mut req) })

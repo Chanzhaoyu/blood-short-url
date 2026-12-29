@@ -339,3 +339,89 @@ test "static serving rejects traversal and symlink escapes" {
         }
     }
 }
+
+fn allow_methods(allow: str) -> Vec<str> {
+    let methods: Vec<str> = []
+    for part in allow.split(",") {
+        let method = std.text.ascii_lower_str(part.trim())
+        if !method.is_empty() && method != "head" {
+            methods.push(method)
+        }
+    }
+    methods.sort()
+    methods
+}
+
+test "openapi contract matches routes and response schemas" {
+    provide { std.sys.Host } {
+        let builder = http.RouterBuilder.new()
+        register_routes(mut builder)?
+        let router = builder.compile()?
+        assert http.Router.len(router) == 16
+        let text = std.sys.Fs.read_text("web/public/openapi.json")?
+        let parsed = std.json.Value.parse(text)?
+        let paths = parsed.get("paths")?
+        assert paths.len() == 13
+        let components = parsed.get("components")?
+        let schemes = components.get("securitySchemes")?
+        assert schemes.get_view("SecretKey").is_some()
+        assert schemes.get_view("BearerAuth").is_some()
+        let doc_security = parsed.get("security")?
+        assert doc_security.len() == 2
+        let schemas = components.get("schemas")?
+        let success_login = schemas.get("SuccessLogin")?
+        assert success_login.get_view("required").is_some()
+        let login_data = schemas.get("LoginData")?
+        let login_props = login_data.get("properties")?
+        assert login_props.get_view("token").is_some()
+        assert login_props.get_view("expiresAt").is_some()
+        let link = schemas.get("Link")?
+        let link_props = link.get("properties")?
+        for field in ["id", "url", "uniqueCode", "shortUrl", "remark", "extendsStr", "isEnabled", "expiredAt", "createdAt", "updatedAt"] {
+            assert link_props.get_view(field).is_some()
+        }
+        let success_list = schemas.get("SuccessList")?
+        let list_props = success_list.get("properties")?
+        assert list_props.get_view("data").is_some() && list_props.get_view("count").is_some()
+        let error_schema = schemas.get("Error")?
+        let error_props = error_schema.get("properties")?
+        for field in ["data", "status", "code", "msg"] {
+            assert error_props.get_view(field).is_some()
+        }
+
+        let doc_paths: Vec<str> = []
+        for id in 1..=16 {
+            let .Some(pattern_view) = router.route_pattern(id.to_u32()) else {
+                assert false
+                continue
+            }
+            let pattern = pattern_view.to_owned()
+            let doc_path = pattern.replace("*path", "{path}")
+            let concrete = pattern.replace("{uniqueCode}", "probe").replace("*path", "probe")
+            if !doc_paths.contains(doc_path) {
+                doc_paths.push(doc_path.clone())
+            }
+            let .Some(path_item) = paths.get_view(doc_path) else {
+                assert false
+                continue
+            }
+            let documented: Vec<str> = []
+            for verb in ["delete", "get", "patch", "post", "put"] {
+                if path_item.get_view(verb).is_some() {
+                    documented.push(verb.clone())
+                }
+            }
+            let hit = http.Hit { index: 0, params: [], query: "" }
+            let allowed = match router.resolve(.Options, concrete, "", mut hit) {
+                http.Found.WrongMethod { allow } => allow_methods(allow),
+                _ => {
+                    assert false
+                    let none: Vec<str> = []
+                    none
+                },
+            }
+            assert documented == allowed
+        }
+        assert doc_paths.len() == 13
+    }
+}
