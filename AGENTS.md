@@ -35,7 +35,6 @@ Blood 包根目录即仓库根目录，内部子目录保持命名空间 `blood_
   - 页面：`/admin/login`、`/admin`、`/docs`；令牌仅存 `sessionStorage`，收到 401 返回登录页；Scalar 在 `/docs` 按需加载。
 - 测试文件：与源文件同目录的 `*_tests.blood`，`blood build` 自动跳过，`blood test` 自动发现。
 - `.env.example`：配置模板；本地 `.env` 被忽略。
-- `deploy/short-url.service`：systemd 非 root 部署单元（`WorkingDirectory=/var/lib/short-url`、`Restart=on-failure`、静态前端目录只读）。
 - `release/`：后端构建输出目录，已忽略。
 - `.blood/`、`web/node_modules/`、`web/dist/` 与构建产物（`/short-url`、`/blood_short_url` 等）已忽略。
 - `web/pnpm-workspace.yaml` 固定 `nodeLinker: hoisted`：Blood 加载器会遍历包目录，遇到 pnpm 隔离链接会报错。
@@ -96,7 +95,6 @@ cp .env.example .env
 | `web/public/openapi.json` | OpenAPI 3.0.3 来源文档，覆盖全部路由与 `SecretKey`/`BearerAuth` 两种鉴权 |
 | `web/src/types/api.ts` | 由 `openapi-typescript` 生成的 API 类型 |
 | `web/src/` | React 管理后台与 Scalar 文档页源码 |
-| `deploy/short-url.service` | systemd 部署单元 |
 | `*_tests.blood` | 同目录同命名空间测试：`app_tests`、`auth/auth_tests`、`url/filters_tests`、`url/links_tests`、`url/model_tests` |
 | `.env.example` | 配置模板（复制为 `.env`） |
 
