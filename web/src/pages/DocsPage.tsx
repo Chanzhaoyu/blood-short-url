@@ -609,18 +609,11 @@ function SchemaCard({ name, schema }: { name: string; schema: JsonSchema }) {
     >
       <header className="mb-3 flex flex-wrap items-center gap-2">
         <h3 className="font-mono text-base font-semibold">{name}</h3>
-        {schema.type ? (
-          <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
-            {schema.type}
-          </span>
-        ) : null}
-        {schema.nullable ? (
-          <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
-            nullable
-          </span>
-        ) : null}
       </header>
-      <MarkdownText text={localizeDocText(locale, schema.description)} />
+      <div className="space-y-2">
+        <MarkdownText text={localizeDocText(locale, schema.description)} />
+        <SchemaDetails schema={schema} t={t} />
+      </div>
       {properties.length > 0 ? (
         <div className="mt-3 overflow-x-auto rounded-lg border">
           <table className="w-full border-collapse text-left text-sm">
@@ -659,11 +652,7 @@ function SchemaCard({ name, schema }: { name: string; schema: JsonSchema }) {
             </tbody>
           </table>
         </div>
-      ) : (
-        <div className="mt-2">
-          <SchemaDetails schema={schema} t={t} />
-        </div>
-      )}
+      ) : null}
     </article>
   )
 }

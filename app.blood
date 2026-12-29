@@ -114,11 +114,27 @@ fn with_static_headers(move response: http.Response) -> http.Response {
 }
 
 
-fn html_home() -> http.Response {
-    let response = http.Response.text(200, HOME_HTML.clone())
+fn home_page(ready: bool) -> http.Response {
+    let state = if ready { "up" } else { "down" }
+    let status = if ready { "All systems operational" } else { "Service unavailable" }
+    let with_state = std.text.replace(HOME_HTML, "__STATE__", state)
+    let with_status = std.text.replace(with_state, "__STATUS__", status)
+    let code: u16 = if ready { 200 } else { 503 }
+    let response = http.Response.text(code, move with_status)
         .with_content_type("text/html; charset=utf-8")
         .with_header("Cache-Control", "no-store")
     with_static_headers(move response)
+}
+
+fn database_ready(mut s: Service) -> bool needs { std.sys.Fs } {
+    match try s.db.query("SELECT 1") {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+fn html_home(mut s: Service) -> http.Response needs { std.sys.Fs } {
+    home_page(database_ready(mut s))
 }
 
 fn serve_web(cfg: Config, req: http.Request, raw_path: str, move cache_control: Option<str>) -> http.Response needs { std.sys.Fs } {
@@ -149,19 +165,18 @@ fn serve_openapi(cfg: Config, req: http.Request) -> http.Response needs { std.sy
 }
 
 fn health(mut s: Service) -> http.Response needs { std.sys.Fs, std.sys.Stdio } {
-    match try s.db.query("SELECT 1") {
-        .Ok(_) => http_json(200, "{\"status\":\"ok\"}"),
-        .Err(_) => {
-            std.sys.Stdio.eprintln("Health check failure: database unavailable")
-            http_json(503, "{\"status\":\"fail\",\"code\":\"DATABASE_UNAVAILABLE\"}")
-        }
+    if database_ready(mut s) {
+        http_json(200, "{\"status\":\"ok\"}")
+    } else {
+        std.sys.Stdio.eprintln("Health check failure: database unavailable")
+        http_json(503, "{\"status\":\"fail\",\"code\":\"DATABASE_UNAVAILABLE\"}")
     }
 }
 
 fn handle_request(mut s: Service, mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
-    let request_path = std.text.from_utf8_slice(req.path()) ?? ""
-    if request_path == "/" && (req.method() == .Get || req.method() == .Head) {
-        return html_home()
+    let raw_path = req.path()
+    if raw_path.len() == 1 && raw_path[0] == 47u8 && (req.method() == .Get || req.method() == .Head) {
+        return html_home(mut s)
     }
     let id = req.route_id
     if id == 13 { return auth_login(mut s, req) }
@@ -190,7 +205,7 @@ fn handle_request(mut s: Service, mut req: http.Request) -> http.Response needs 
         }
         return html_not_found()
     }
-    let path = request_path
+    let path = std.text.from_utf8_slice(req.path()) ?? ""
     let api_path = path == "/api" || path.starts_with("/api/")
     if req.match_status == 405 {
         if api_path {

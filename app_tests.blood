@@ -121,6 +121,22 @@ test "health checks SQLite and returns JSON status" {
         assert ok.status == 200
         assert ok.content_type == "application/json; charset=utf-8"
         assert ok.body == http.Body.Text("{\"status\":\"ok\"}")
+        let up = home_page(true)
+        assert up.status == 200
+        let up_text = match up.body {
+            http.Body.Text(text) => text,
+            _ => "",
+        }
+        assert up_text.contains("All systems operational")
+        assert up_text.contains("class=\"up\"")
+        let down = home_page(false)
+        assert down.status == 503
+        let down_text = match down.body {
+            http.Body.Text(text) => text,
+            _ => "",
+        }
+        assert down_text.contains("Service unavailable")
+        assert down_text.contains("class=\"down\"")
     }
 }
 
