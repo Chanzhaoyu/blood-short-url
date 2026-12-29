@@ -2,11 +2,12 @@ namespace blood_short_url
 
 test "API key comparison and production secret validation" {
     assert safely_equal("test-key", "test-key") && !safely_equal("test-key", "other-key")
-    assert weak("SECRET_KEY", 8) && weak("your_secret_key", 8) && !weak("12345678", 8)
+    assert weak("SECRET_KEY", 16) && weak("your_secret_key", 16)
+    assert weak("0123456789abcde", 16) && !weak("0123456789abcdef", 16)
     assert auth_domain("example.test/") == "https://example.test"
     assert auth_domain("localhost:9031/") == "http://localhost:9031"
-    assert weak("replace-with-a-long-random-secret", 8)
-    assert weak("replace_with_secret", 8)
+    assert weak("replace-with-a-long-random-secret", 16)
+    assert weak("replace_with_secret", 16)
     assert serve_address("127.0.0.1") == .Some(2130706433)
     assert serve_address("10.0.0.2") == .Some(167772162)
     assert serve_address("999.1.1.1").is_none()
@@ -14,14 +15,19 @@ test "API key comparison and production secret validation" {
 
 test "config rejects malformed values, missing database url and unsupported hosts" {
     let cases: [str] = [
-        "DATABASE_URL=file:/tmp/test.db\nPORT=9040abc\n",
-        "DATABASE_URL=file:/tmp/test.db\nCACHE_TTL=999999999999999999999999\n",
-        "DATABASE_URL=file:/tmp/test.db\nCACHE_MAX_KEYS=2.5\n",
-        "PORT=9040\n",
-        "DATABASE_URL=file:/tmp/test.db\nHOST=::1\n",
-        "DATABASE_URL=file:/tmp/test.db\nHOST=999.1.1.1\n",
-        "DATABASE_URL=file:/tmp/test.db\nDOMAIN=https://example.com/base\n",
-        "DATABASE_URL=file:/tmp/test.db\nPORT=0\n",
+        "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nPORT=9040abc\n",
+        "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nCACHE_TTL=999999999999999999999999\n",
+        "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nCACHE_MAX_KEYS=2.5\n",
+        "PORT=9040\nSECRET_KEY=0123456789abcdef\n",
+        "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nHOST=::1\n",
+        "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nHOST=999.1.1.1\n",
+        "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nDOMAIN=https://example.com/base\n",
+        "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nPORT=0\n",
+        "DATABASE_URL=file:/tmp/test.db\n",
+        "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcde\n",
+        "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=CHANGE_ME\n",
+        "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=replace-with-a-long-random-secret\n",
+        "NODE_ENV=production\nDATABASE_URL=file:/tmp/test.db\nSECRET_KEY=replace-with-a-long-random-secret\n",
     ]
     for content in cases {
         let loader: config.Loader = config.Loader.new().with_dotenv_str(content, ".env")
@@ -31,11 +37,12 @@ test "config rejects malformed values, missing database url and unsupported host
 
 test "dotenv settings parse values and fall back to defaults" {
     let loader: config.Loader = config.Loader.new()
-        .with_dotenv_str("DATABASE_URL=file:/tmp/test.db\nPORT=9040\nCACHE_TTL=-5\n", ".env")
+        .with_dotenv_str("DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nPORT=9040\nCACHE_TTL=-5\n", ".env")
     let cfg = settings_from(loader.finish()?)?
     assert cfg.database_url == "file:/tmp/test.db"
     assert cfg.port == 9040
     assert cfg.ttl == 0
     assert cfg.host == "127.0.0.1"
     assert cfg.domain == "http://localhost:9040"
+    assert cfg.secret == "0123456789abcdef"
 }

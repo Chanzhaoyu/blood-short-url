@@ -58,7 +58,7 @@ cp .env.example .env
 - **校验**：字符串长度按 UTF-16 单元 `units` 计算；URL 仅允许 HTTP(S)，≤8192；备注 ≤2000，扩展信息 ≤10000；自定义短码 3–32 位字母数字 `_` `-`，保留字与重复码拒绝；自动短码为 6 位 Base62 拒绝采样。
 - **缓存**：`Cache` 用 `std.OrderedMap` 实现 LRU，命中先移除再插入刷新顺序；失效按 `uniqueCode` 删除。写入路径必须清对应缓存。`CACHE_TTL` 单位为秒，`0` 不设默认 TTL；短链自身到期时间会限制缓存有效期。
 - **筛选与分页**：日期过滤左闭右开；`q` 使用 `instr(lower(...), lower(?))` 字面搜索，不拼 LIKE 通配符；`page` 为 1 基页码并优先于 0 基 `offset`，`limit` 限制 1–100；查询串编码非法返回 400 `INVALID_QUERY`。
-- **配置**：当前工作目录下必填的 `.env`（从 `.env.example` 复制）；键名大写（`DATABASE_URL`、`SECRET_KEY`、`DOMAIN`、`HOST`、`PORT`、`CACHE_TTL`、`CACHE_MAX_KEYS`、`NODE_ENV`），未设置的键使用代码默认值。`PORT` 范围 1–65535；数值配置项拒绝非法或溢出整数；`HOST` 必须是受支持的 IPv4 地址或 `localhost`；`DOMAIN` 归一化后必须是仅含协议、主机与可选端口的 origin。使用官方 `config` 包解析 dotenv；解析错误通过 `config.Error` 汇总且不回显敏感值。
+- **配置**：当前工作目录下必填的 `.env`（从 `.env.example` 复制）；键名大写（`DATABASE_URL`、`SECRET_KEY`、`DOMAIN`、`HOST`、`PORT`、`CACHE_TTL`、`CACHE_MAX_KEYS`、`NODE_ENV`），未设置的键使用代码默认值。`PORT` 范围 1–65535；数值配置项拒绝非法或溢出整数；`SECRET_KEY` 无默认值，任何环境都要求至少 16 位且拒绝弱值与占位值；`HOST` 必须是受支持的 IPv4 地址或 `localhost`；`DOMAIN` 归一化后必须是仅含协议、主机与可选端口的 origin。使用官方 `config` 包解析 dotenv；解析错误通过 `config.Error` 汇总且不回显敏感值。
 - **鉴权**：管理 API 只接受精确 `Secret-key` 请求头，使用 SHA-256 摘要加常量时间比较。
 - **依赖与能力**：依赖声明及 `caps`/`grants` 在 `package.blood`；不要随意增加依赖或扩权。`http` 与 `bsqlite` 仅保留运行所需授权，`config` 声明 `.Env` 与 `.Fs`。
 
@@ -83,7 +83,8 @@ cp .env.example .env
 - 纯 Blood 实现，工具链通过 `package.blood` 的 `toolchain` 与 `package.lock` 固定为 Blood `v0.0.26`；文本文件使用 LF（`.gitattributes`）。
 - 非生产环境首次启动：`DATABASE_URL` 指向的文件不存在时自动创建 SQLite 文件、`Urls` 表与唯一索引（父目录必须存在）。
 - 已有数据库文件必须为普通文件且硬链接数为 1；仅支持当前第一版 schema，不执行迁移或补建索引；`Urls` 表缺少所需列时启动失败。
-- `NODE_ENV=production`：要求 `SECRET_KEY` 非弱值且至少 8 位；`DATABASE_URL` 必须为绝对路径、文件已存在、为普通文件且硬链接数为 1；拒绝缺少 `Urls` 表的库。
+- 任何环境启动都要求 `SECRET_KEY` 非空、至少 16 位且不是弱值或占位值。
+- `NODE_ENV=production`：`DATABASE_URL` 必须为绝对路径、文件已存在、为普通文件且硬链接数为 1；拒绝缺少 `Urls` 表的库。
 - `HOST` 非生产仅允许 IPv4 回环地址（`127.0.0.1` / `localhost`）；绑定解析支持 IPv4 与 `localhost`，不支持 IPv6。
 - 日志通过 `std.sys.Stdio.eprintln` 输出到 stderr：启动地址、配置错误、500 内部错误；需要留存时由外部重定向。
 
@@ -92,7 +93,7 @@ cp .env.example .env
 - 测试为同命名空间 `*_tests.blood` 中的 Blood `test "..."`，由 `blood test` 自动发现并运行。
 - 当前 8 个测试：
   - `app_tests.blood`：`GET /health` 在 SQLite 可用时返回 200 JSON。
-  - `auth/auth_tests.blood`：密钥比较、生产弱密钥/占位值判定、域名归一化；`.env` 解析与默认值回退；非法数字、缺失 `DATABASE_URL`、不支持 `HOST`、带路径 `DOMAIN` 与 `PORT=0` 的校验。
+  - `auth/auth_tests.blood`：密钥比较、弱密钥/占位值判定、域名归一化；`.env` 解析与默认值回退；非法数字、缺失 `DATABASE_URL`、不支持的 `SECRET_KEY`/`HOST`、带路径 `DOMAIN` 与 `PORT=0` 的校验。
   - `url/filters_tests.blood`：日期范围校验、字面搜索 SQL 结构与绑定参数数量、超大 `limit` 收敛、0 基 `offset` 边界。
   - `url/links_tests.blood`：LRU 刷新顺序与 TTL 到期边界；SQLite 创建、重复短码、启停、过期、软删除、缓存失效、自动短码与列表查询。
   - `url/model_tests.blood`：ISO 时间边界、非法日期、UTF-16 长度、URL 控制字符拒绝、文本日期读取拒绝、保留短码 `health` 拒绝。

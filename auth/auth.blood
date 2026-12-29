@@ -67,8 +67,8 @@ fn settings_from(snap: config.Snapshot) -> Config fails { std.sys.IoError } {
     }
     let port = auth_number(snap, "PORT", 9031)?
     if port < 1 || port > 65535 { fail std.sys.IoError { kind: .Denied, path: "PORT" } }
-    let secret = auth_env(snap, "SECRET_KEY", "SECRET_KEY")
-    if production && weak(secret, 8) { fail std.sys.IoError { kind: .Denied, path: "SECRET_KEY" } }
+    let secret = (snap.get_str("SECRET_KEY") ?? "").trim()
+    if secret.is_empty() || weak(secret, 16) { fail std.sys.IoError { kind: .Denied, path: "SECRET_KEY" } }
     let domain = auth_domain(auth_env(snap, "DOMAIN", "http://localhost:$port"))
     if !valid_domain(domain) { fail std.sys.IoError { kind: .Denied, path: "DOMAIN" } }
     let database_url = (snap.get_str("DATABASE_URL") ?? "").trim()

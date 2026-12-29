@@ -19,6 +19,8 @@
 ```sh
 # 准备配置（必填）
 cp .env.example .env
+# 编辑 .env，将 SECRET_KEY 设置为至少 16 位随机值，例如：
+# openssl rand -hex 32
 
 # 检查并测试
 blood check
@@ -38,7 +40,7 @@ blood build --release blood_short_url.main -o release/short-url
 | 键 | 默认值 | 说明 |
 |---|---|---|
 | `DATABASE_URL` | 无（必填） | `file:<path>` 形式，不接受查询参数或片段 |
-| `SECRET_KEY` | `SECRET_KEY` | 管理 API 的 `Secret-key` 请求头值；生产环境拒绝弱密钥、示例占位值与过短值（至少 8 位） |
+| `SECRET_KEY` | 无（必填） | 管理 API 的 `Secret-key` 请求头值；任何环境都拒绝缺失、弱密钥、示例占位值与少于 16 位的值 |
 | `DOMAIN` | `http://localhost:<PORT>` | 生成 `shortUrl` 的基础地址；自动补全协议并去除末尾斜杠，仅接受不含路径、查询、片段和用户信息的 origin |
 | `HOST` | `127.0.0.1` | 监听地址；非生产环境仅允许 `127.0.0.1` 或 `localhost` |
 | `PORT` | `9031` | 监听端口，范围 1–65535 |
