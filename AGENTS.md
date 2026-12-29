@@ -2,7 +2,7 @@
 
 ## 项目概述
 
-`blood_short_url` 是用 Blood 编写的轻量短链 HTTP 服务：公开短链跳转、管理 API、密码登录、点击统计与静态前端托管，SQLite 持久化，进程内 LRU 缓存加速跳转。管理后台和接口文档是 `web/` 下独立的 Vite + React + TypeScript 前端项目，Blood 不内嵌 HTML 页面。配置来自当前工作目录的必填 `.env`，日志输出到 stderr。
+`blood_short_url` 是用 Blood 编写的轻量短链 HTTP 服务：公开短链跳转、管理 API、密码登录、点击统计与静态前端托管，SQLite 持久化，进程内 LRU 缓存加速跳转。管理后台和接口文档是 `web/` 下独立的 Vite + React + TypeScript 前端项目；除后端直接返回的 `/` 状态页外，Blood 不内嵌 HTML 页面。配置来自当前工作目录的必填 `.env`，日志输出到 stderr。
 
 项目固定 Blood `v0.0.26`；Blood 处于 pre-alpha，官方提示 `std.crypto` 等加密能力未经审计。本项目使用 `std.crypto.sha256` 做密钥比较与访客哈希，仅作为 pre-alpha 项目使用，不要直接用于生产。
 
@@ -36,7 +36,7 @@ Blood 包根目录即仓库根目录，内部子目录保持命名空间 `blood_
 - `web/`：独立前端（Vite、React、TypeScript、Tailwind、shadcn/ui 风格组件、TanStack Query、React Router、react-markdown、openapi-typescript、pnpm）。
   - `web/public/openapi.json`：接口文档来源与类型生成输入；与后端路由的契约由 `blood test` 校验。
   - `web/src/types/api.ts`：由 `pnpm gen:api` 生成，不要手改。
-  - 页面：`/admin/login`、`/admin`、`/docs`；令牌仅存 `sessionStorage`，收到 401 返回登录页；管理后台、登录页和文档页头部支持中英文切换（偏好存 `localStorage`）。
+  - 页面：`/admin/login`、`/admin`、`/docs`；令牌仅存 `sessionStorage`，收到 401 返回登录页；管理后台、登录页和文档页支持中英文切换（偏好存 `localStorage`）。
   - `/docs` 读取 `/openapi.json`，使用现有 UI 组件与 react-markdown 本地渲染（含侧边导航、参数/请求体/响应/结构展示），不加载 Scalar、不走 CDN，UI 与文档内容支持中英文切换。
   - 页面路由与编辑、二维码、统计、导入、按时间删除弹窗按需加载；Lucide 图标使用单图标子路径导入。
 - 测试文件：与源文件同目录的 `*_tests.blood`，`blood build` 自动跳过，`blood test` 自动发现。
@@ -83,7 +83,7 @@ pnpm dev                                         # Vite 开发服务器，代理
 - **鉴权与会话**：`protect` 接受精确 `Secret-key` 请求头（SHA-256 摘要 + 常量时间比较）或 `Authorization: Bearer <token>`；令牌为 32 字节随机数的十六进制字符串，有效期 8 小时，仅存内存（重启失效），最多 64 个并清理过期项；登录密码同样常量时间比较，不写日志；5 次/60 秒失败返回 429，成功登录清空失败记录。`ADMIN_PASSWORD` 未设置时登录返回 503 `AUTH_DISABLED`。
 - **点击统计**：记录来源域名与访问者哈希；`days` 只接受 `7` 或 `30`；每日统计按 UTC 自然日；不保存原始 IP；统计接口受管理鉴权保护。
 - **路由与契约**：新增路由时同时更新 `register_routes`、`handle_request` 分派、`api_operation`、`web/public/openapi.json` 和前端类型，并分配唯一路由 ID；`/admin`、`/docs`、`/assets`、`/api`、`/health`、`/openapi.json` 等为保留短码。
-- **前端约定**：TanStack Query 管理服务端状态，不加全局状态库和表单库；用户数据用 React 文本节点渲染，不使用 `innerHTML`；请求统一用 `Authorization: Bearer`，401 清令牌并跳转登录页；新增文案同时补充 `web/src/lib/i18n.tsx` 的中英文 key；不使用已弃用的 tsconfig 选项。
+- **前端约定**：TanStack Query 管理服务端状态，不加全局状态库和表单库；用户数据用 React 文本节点渲染，不使用 `innerHTML`；请求统一用 `Authorization: Bearer`，401 清令牌并跳转登录页；UI 文案同时补充 `web/src/lib/i18n.tsx` 的中英文 key，OpenAPI 文档内容翻译维护在 `web/src/lib/docs-i18n.ts`；不使用已弃用的 tsconfig 选项。
 - **依赖与能力**：依赖及 `caps`/`grants` 在 `package.blood`；不要随意增加 Blood 依赖或扩权。`http` 与 `bsqlite` 只保留运行所需授权，`config` 声明 `.Env` 与 `.Fs`。
 
 ## 重要文件

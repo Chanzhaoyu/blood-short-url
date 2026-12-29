@@ -1,88 +1,134 @@
 > [!WARNING]
-> 本项目处于早期 pre-alpha 阶段。API、配置、数据库结构和行为可能随时发生不兼容变更，尚未经过生产环境验证，请勿直接用于生产。
+> Early pre-alpha software: APIs, configuration, database schema, and behavior may change incompatibly. It has not been hardened for production use.
 
 # Blood Short URL
 
-用 Blood 编写的轻量短链服务：SQLite 持久化、LRU 跳转缓存、公开 302 跳转、管理 API、密码登录与点击统计。管理后台和接口文档位于 `web/`，由独立 React 前端构建，后端只提供 API、跳转、登录和静态托管。
+English | [简体中文](README.zh-CN.md)
 
-## 开发
+A lightweight short link service written in Blood: SQLite persistence, in-memory LRU redirect cache, public 302 redirects, management API, password login, click analytics, and static frontend hosting.
 
-需要 Blood 工具链（`package.lock` 锁定 `v0.0.26`）、Clang、Node.js 22+ 与 pnpm。
+## Screenshots
+
+| Admin console | API docs |
+| --- | --- |
+| ![Admin console](docs/screenshots/admin.png) | ![API docs](docs/screenshots/docs.png) |
+
+The admin console supports link management, search and filtering, bulk actions, QR codes, import/export, and click statistics. API docs are rendered locally from `/openapi.json` with Chinese/English switching and no CDN dependencies.
+
+## Performance
+
+Local loopback measurements (Apple Silicon arm64, macOS, Blood v0.0.26 release build). These are order-of-magnitude references, not a production SLA.
+
+### Build size
+
+| Artifact | Raw | gzip | brotli |
+| --- | ---: | ---: | ---: |
+| Backend release binary | 5.58 MB | 2.85 MB | 2.09 MB |
+| Frontend `web/dist` (all files) | 716 KB | 220 KB | 192 KB |
+| On-demand docs chunk `DocsPage-*.js` | 139 KB | 40.5 KB | — |
+
+- Startup to a healthy `/health` response: ~16 ms.
+- `/docs` loads only the local `DocsPage` chunk and `/openapi.json` (~26 KB); Scalar is not used.
+- `/` is an inlined status page (~4.6 KB) served directly by the backend, independent of `WEB_DIR`.
+
+### Runtime resources
+
+| Scenario | Result |
+| --- | ---: |
+| Idle RSS / phys_footprint | ~5.8 MiB / 1.6 MB |
+| After 1000 cached links and clicks | phys_footprint plateaus at ~24 MB |
+| SQLite size (1000 links + 1000 clicks) | ~291 KB (~130–150 B per click) |
+
+### Throughput and latency
+
+| Endpoint | Method | Result |
+| --- | --- | ---: |
+| `GET /health` | sequential | p50 ≈ 0.085 ms, ~9,200 req/s |
+| `GET /health` | `ab -c 20 -n 5000` | ~29,000 req/s |
+| `GET /{uniqueCode}` | sequential, 1000 requests | p50 ≈ 19 ms, p95 ≈ 29 ms, ~49 req/s |
+| `GET /{uniqueCode}` | `ab -c 20 -n 500` | ~51 req/s |
+| `POST /api/url/shorten` | sequential, 1000 requests | ~22 ms/request, ~45 req/s |
+
+Each redirect records a click synchronously in SQLite; on this machine `fsync` takes ~20 ms and blocks the single-threaded event loop, so redirect throughput is ~50 req/s. Read paths are sub-millisecond. For high-concurrency redirects, consider async/batched click recording or SQLite write tuning.
+
+## Quick Start
+
+Requirements: Blood toolchain (pinned to `v0.0.26`), Clang, Node.js 22+, and pnpm.
 
 ```sh
-# 后端（在仓库根目录执行，服务从当前工作目录读取 .env）
-cp .env.example .env        # 修改 SECRET_KEY；按需设置 ADMIN_PASSWORD
-blood run .                 # 编译并运行开发服务
-blood run . -- init         # 需要显式初始化数据库时执行
+# Backend (run from the repo root; reads .env from the current directory)
+cp .env.example .env        # set SECRET_KEY; optionally set ADMIN_PASSWORD
+blood run .                 # compile and run
+blood run . -- init         # initialize the database explicitly
 blood check
 blood test
 blood lint
 
-# 前端（另开终端）
+# Frontend (in a separate terminal)
 cd web
 pnpm install --frozen-lockfile
-pnpm dev                    # Vite 开发服务器，代理 /api 到 127.0.0.1:9031
+pnpm dev                    # Vite dev server, proxies /api to 127.0.0.1:9031
 pnpm typecheck
-pnpm build                  # 输出到 web/dist/，可由后端托管
-pnpm gen:api                # openapi.json 变更后重新生成类型
+pnpm build                  # builds to web/dist/
+pnpm gen:api                # regenerate types after editing openapi.json
 ```
 
-`blood run` 的参数放在 `--` 之后；修改后端代码后重新执行，前端使用 Vite HMR。发布构建：
+Release build:
 
 ```sh
 blood build --release blood_short_url.main -o release/short-url
 cd web && pnpm build
 ```
 
-`web/public/openapi.json` 是接口文档来源，需与后端路由保持一致；`blood test` 包含契约测试。前端资源全部本地打包，不使用 CDN；`/docs` 读取 `/openapi.json`，使用现有 UI 组件与 react-markdown 本地渲染，支持中英文切换。
+Arguments for `blood run` go after `--`. The OpenAPI contract lives in `web/public/openapi.json` and is validated against backend routes by `blood test`.
 
-## 配置
+## Configuration
 
-配置来自当前工作目录的 `.env`，示例见 `.env.example`。
+Configuration is loaded from `.env` in the current working directory. See `.env.example`.
 
-| 键 | 说明 |
-|---|---|
-| `DATABASE_URL` | 必填，`file:<path>`；示例 `file:./data/short-url.db`，生产使用绝对路径 |
-| `SECRET_KEY` | 必填，至少 16 位随机值；拒绝弱值与占位值 |
-| `ADMIN_PASSWORD` | 可选，至少 12 位，不能等于 `SECRET_KEY`；未设置时密码登录关闭 |
-| `WEB_DIR` | 可选，前端构建目录；目录内存在 `index.html` 时开放 `/admin`、`/admin/*`、`/docs`、`/assets/*`、`/openapi.json`，否则返回 404 |
-| `DOMAIN` | 生成 `shortUrl` 的 origin，默认 `http://localhost:<PORT>` |
-| `HOST` | 监听地址，默认 `127.0.0.1`；非生产仅允许 `127.0.0.1` 或 `localhost` |
-| `PORT` | 监听端口，默认 `9031` |
-| `CACHE_TTL` / `CACHE_MAX_KEYS` | 跳转缓存 TTL（秒，默认 `7200`，`0` 不限）与最大条目数（默认 `5000`） |
-| `NODE_ENV` | 设为 `production` 时启用生产数据库约束 |
+| Key | Description |
+| --- | --- |
+| `DATABASE_URL` | Required, `file:<path>`; relative path in development, absolute path in production |
+| `SECRET_KEY` | Required, at least 16 characters; weak and placeholder values are rejected |
+| `ADMIN_PASSWORD` | Optional, at least 12 characters, must differ from `SECRET_KEY`; password login is disabled when unset |
+| `WEB_DIR` | Optional frontend build directory; enables `/admin`, `/admin/*`, `/docs`, `/assets/*`, and `/openapi.json` when it contains `index.html` |
+| `DOMAIN` | Origin used to generate `shortUrl`; defaults to `http://localhost:<PORT>` |
+| `HOST` | Listen address; defaults to `127.0.0.1`; non-production allows only `127.0.0.1` or `localhost` |
+| `PORT` | Listen port; defaults to `9031` |
+| `CACHE_TTL` / `CACHE_MAX_KEYS` | Redirect cache TTL in seconds (default `7200`; `0` disables the default TTL) and max entries (default `5000`) |
+| `NODE_ENV` | Set to `production` to enable production database checks |
 
-数据库初始化：
+Database initialization:
 
-- `short-url init`（或开发环境 `blood run . -- init`）幂等创建数据库、`Urls`/`Clicks` 表与索引，并自动创建父目录。
-- 非生产环境正常启动会自动建库；生产环境必须先运行 `init`，且数据库文件必须存在。
-- 仅支持当前第一版表结构，不执行迁移；生产环境缺少 `Urls` 或 `Clicks` 表时会拒绝启动。
+- `short-url init` (or `blood run . -- init` in development) idempotently creates the database, `Urls`/`Clicks` tables, and indexes, including parent directories.
+- Development auto-creates a missing database; production requires the database to exist and to be initialized first.
+- Only the initial schema is supported; migrations are not performed. Production refuses to start if `Urls` or `Clicks` is missing.
 
-鉴权：管理接口接受 `Secret-key` 请求头或 `Authorization: Bearer <token>`。`POST /api/auth/login` 使用 `ADMIN_PASSWORD` 获取 8 小时令牌（仅存内存，重启失效）；`POST /api/auth/logout` 使其失效。连续登录失败 5 次/60 秒后限流返回 429。
+Authentication: management APIs accept either the `Secret-key` header or `Authorization: Bearer <token>`. `POST /api/auth/login` exchanges `ADMIN_PASSWORD` for an 8-hour in-memory token (invalidated on restart); `POST /api/auth/logout` revokes it. Failed logins are rate-limited (5 failures per 60 seconds → 429).
 
-## 部署
+## Deployment
 
-发布产物为 `short-url` 二进制与 `web/dist/`，两者须由同一版本一起发布。配置 `.env`（示例位于 `/var/lib/short-url`，`WEB_DIR` 指向 `web/dist` 部署目录）：
+Deploy the `short-url` binary together with `web/dist/` from the same build. Example production `.env`:
 
 ```sh
 NODE_ENV=production
 DATABASE_URL=file:/var/lib/short-url/short-url.db
-SECRET_KEY=至少16位随机值
-# ADMIN_PASSWORD=至少12位且不同于SECRET_KEY
+SECRET_KEY=<at-least-16-random-characters>
+# ADMIN_PASSWORD=<at-least-12-characters-and-different-from-SECRET_KEY>
 DOMAIN=https://s.example.com
 HOST=0.0.0.0
 PORT=9031
 WEB_DIR=/usr/local/share/short-url/web
 ```
 
-初始化数据库（在 `.env` 所在目录执行）：
+Initialize the database once from the `.env` directory:
 
 ```sh
 cd /var/lib/short-url
 /usr/local/bin/short-url init
 ```
 
-使用 PM2 启动：
+Run with PM2:
 
 ```sh
 cd /var/lib/short-url
@@ -91,35 +137,36 @@ pm2 save
 pm2 startup
 ```
 
-常用命令：`pm2 logs short-url`、`pm2 restart short-url`、`pm2 stop short-url`。升级或回滚时同时替换二进制与前端目录并重启服务。
+Useful commands: `pm2 logs short-url`, `pm2 restart short-url`, `pm2 stop short-url`. Replace both the binary and frontend directory together when upgrading or rolling back.
 
-## 文档
+## Routes
 
-- 首页：`/`，由后端直接返回极简状态页（显示英文状态“All systems operational”），不依赖 `WEB_DIR`。
-- 管理后台：`/admin`，使用 `ADMIN_PASSWORD` 登录；令牌保存在 `sessionStorage`，收到 401 返回登录页；支持分页、搜索、日期筛选、创建、编辑、启停、批量操作、导入导出、按时间删除、二维码与点击统计；支持中英文切换。
-- 接口文档：`/docs`（本地组件渲染，支持中英文切换）与 `/openapi.json`。
-- 健康检查：`GET /health`，公开访问，SQLite 可用返回 200。
-- 管理 API：`/api/url/*`；登录接口：`/api/auth/login`、`/api/auth/logout`；公开跳转：`GET /{uniqueCode}`。
-- 点击统计：`GET /api/url/{uniqueCode}/stats?days=7|30` 返回总点击、独立访客近似值、每日点击、来源域名和最近点击。
+- `GET /` — minimal status page served directly by the backend; checks SQLite and returns `All systems operational` (200) or `Service unavailable` (503), independent of `WEB_DIR`.
+- `GET /health` — public JSON health check (`SELECT 1`).
+- `GET /{uniqueCode}` — public 302 redirect; records clicks on GET.
+- `POST /api/auth/login`, `POST /api/auth/logout` — password login and bearer logout.
+- `/api/url/*` — protected management API (create, list, detail, update, delete, stats).
+- `GET /admin`, `/admin/*`, `/docs` — frontend SPA routes; `GET /assets/*` and `GET /openapi.json` serve static assets when `WEB_DIR` is available.
 
-`/admin`、`/api`、`/assets`、`/docs`、`/health`、`/openapi.json` 等为保留短码，不能用于创建短链。
+`/admin`, `/api`, `/assets`, `/docs`, `/health`, `/openapi.json` are reserved and cannot be used as short codes.
 
-## 项目结构
+## Project Layout
 
 ```text
-app.blood              # 路由、请求处理、启动、SQLite 初始化、静态托管
-auth/                  # 配置加载、Secret-key 校验、内存会话与限流
-home/                  # 后端直出的首页状态页
-url/                   # 缓存、短链存储、筛选分页、数据模型、点击统计
-web/                   # React 管理后台与文档前端
-  public/openapi.json  # OpenAPI 来源
-  src/                 # 页面、组件、API 客户端、i18n 与生成类型
+app.blood              # routes, request handling, auth, static serving, SQLite init
+auth/                  # .env config, Secret-key checks, in-memory sessions and rate limits
+home/                  # backend-served status page HTML/CSS
+url/                   # cache, links, filters, models, click statistics
+web/                   # React admin console and API docs
+  public/openapi.json  # OpenAPI contract source
+  src/                 # pages, components, API client, i18n, generated types
+docs/screenshots/      # README screenshots
 .env.example
 package.blood
 package.lock
 AGENTS.md
 ```
 
-## 许可证
+## License
 
 [MIT](LICENSE)
