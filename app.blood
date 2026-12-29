@@ -1,6 +1,6 @@
 namespace blood_short_url
 
-struct Service { cfg: Config, db: bsqlite.Database, cache: Cache = Cache {} }
+struct Service { cfg: Config, db: bsqlite.Database, cache: Cache = Cache {}, sessions: Sessions = Sessions {} }
 
 fn parse_body(req: http.Request) -> std.json.Value fails { ApiError } {
     let body = std.json.Value.parse_bytes(req.body_bytes()) ?? { fail invalid("INVALID_REQUEST", "Invalid JSON body") }
@@ -8,8 +8,51 @@ fn parse_body(req: http.Request) -> std.json.Value fails { ApiError } {
     body
 }
 
+fn protect(mut s: Service, req: http.Request) -> Option<http.Response> needs { std.sys.Clock } {
+    if req.header("secret-key") is .Some(key) {
+        if safely_equal(key, s.cfg.secret) { return .None }
+    }
+    if req.bearer() is .Some(token) {
+        if session_valid(mut s.sessions, token, now()) { return .None }
+    }
+    .Some(error(401, "AUTH_REQUIRED", "Unauthorized"))
+}
+
+fn auth_login(mut s: Service, req: http.Request) -> http.Response needs { std.sys.Clock, std.sys.Random } {
+    let .Some(expected) = s.cfg.admin_password else {
+        return error(503, "AUTH_DISABLED", "Password login is not configured")
+    }
+    let at = now()
+    if login_blocked(s.sessions, at) {
+        return error(429, "RATE_LIMITED", "Too many failed login attempts")
+    }
+    let body = match try parse_body(req) {
+        .Ok(value) => value,
+        .Err(_) => return error(400, "INVALID_REQUEST", "Request body must be a JSON object"),
+    }
+    let .Some(password) = body.get_view("password") else {
+        return error(400, "INVALID_REQUEST", "password is required")
+    }
+    let candidate = password.as_str() ?? { return error(400, "INVALID_REQUEST", "password is required") }
+    if !safely_equal(candidate, expected) {
+        login_record_failure(mut s.sessions, at)
+        return error(401, "INVALID_CREDENTIALS", "Invalid password")
+    }
+    login_clear_failures(mut s.sessions)
+    let session = session_create(mut s.sessions, at) ?? { return error(500, "INTERNAL_ERROR", "Internal Server Error") }
+    success("{\"token\":${std.json.encode(session.token)},\"expiresAt\":${std.json.encode(iso(session.expires_at))}}", "登录成功")
+}
+
+fn auth_logout(mut s: Service, req: http.Request) -> http.Response needs { std.sys.Clock } {
+    let .Some(token) = req.bearer() else { return error(401, "AUTH_REQUIRED", "Unauthorized") }
+    if !session_revoke(mut s.sessions, token, now()) {
+        return error(401, "AUTH_REQUIRED", "Unauthorized")
+    }
+    success("null", "登出成功")
+}
+
 fn handle_api(mut s: Service, req: http.Request, id: u32) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
-    if protect(s.cfg, req) is .Some(denied) { return denied }
+    if protect(mut s, req) is .Some(denied) { return denied }
     let outcome = try api_operation(mut s, req, id)
     match outcome {
         .Ok(response) => response,
@@ -60,6 +103,8 @@ fn health(mut s: Service) -> http.Response needs { std.sys.Fs, std.sys.Stdio } {
 
 fn handle_request(mut s: Service, mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let id = req.route_id
+    if id == 13 { return auth_login(mut s, req) }
+    if id == 14 { return auth_logout(mut s, req) }
     if id == 9 { return health(mut s) }
     if id == 10 { return docs_page() }
     if id == 11 { return openapi_page() }
@@ -111,6 +156,8 @@ layer App.Live(move state: std.sync.Mutex<Service>): http.App needs { std.sys.Fs
         b.add(.Get, "/docs", 10)?
         b.add(.Get, "/openapi.json", 11)?
         b.add(.Get, "/admin", 12)?
+        b.add(.Post, "/api/auth/login", 13)?
+        b.add(.Post, "/api/auth/logout", 14)?
     }
     fn handle(mut req: http.Request) -> http.Response {
         std.sync.Mutex.with(state, |mut s| -> http.Response { handle_request(mut s, mut req) })

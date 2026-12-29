@@ -45,6 +45,53 @@ test "dotenv settings parse values and fall back to defaults" {
     assert cfg.host == "127.0.0.1"
     assert cfg.domain == "http://localhost:9040"
     assert cfg.secret == "0123456789abcdef"
+    assert cfg.admin_password.is_none()
+    let enabled = config.Loader.new()
+        .with_dotenv_str("DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nADMIN_PASSWORD=correct-horse-battery\n", ".env")
+    let cfg2 = settings_from(enabled.finish()?)?
+    assert cfg2.admin_password == .Some("correct-horse-battery")
+}
+
+test "admin password must be strong and distinct from secret" {
+    let cases: [str] = [
+        "ADMIN_PASSWORD=short-pass\n",
+        "ADMIN_PASSWORD=replace-with-password\n",
+        "ADMIN_PASSWORD=CHANGE_ME\n",
+        "ADMIN_PASSWORD=0123456789abcdef\n",
+    ]
+    for extra in cases {
+        let content = "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\n$extra"
+        let loader: config.Loader = config.Loader.new().with_dotenv_str(content, ".env")
+        assert (try settings_from(loader.finish()?)).is_err()
+    }
+    let reason = config_reason(std.sys.IoError { kind: .Denied, path: "ADMIN_PASSWORD" })
+    assert reason.contains("ADMIN_PASSWORD") && reason.contains("12")
+}
+
+test "session store caps entries and purges expired tokens" {
+    provide { std.sys.Random.Fixed } {
+        let sessions = Sessions {}
+        for i in 0..64 {
+            sessions.tokens.insert("k${i}", 1000)
+        }
+        let created = session_create(mut sessions, 0) ?? { assert false; return }
+        assert sessions.tokens.len() == 64
+        assert !sessions.tokens.contains("k0")
+        assert session_valid(mut sessions, created.token, 28799999)
+        assert !session_valid(mut sessions, created.token, 28800000)
+        assert sessions.tokens.len() == 0
+    }
+}
+
+test "login failure limiter clears on success and resets after window" {
+    let sessions = Sessions {}
+    login_record_failure(mut sessions, 100)
+    assert !login_blocked(sessions, 100)
+    assert login_blocked(sessions, 100 + LOGIN_WINDOW_MS - 1) == false
+    for i in 0..4 { login_record_failure(mut sessions, 100 + i.to_i64()) }
+    assert login_blocked(sessions, 200)
+    login_clear_failures(mut sessions)
+    assert !login_blocked(sessions, 200)
 }
 
 test "config diagnostics name the failing key without values" {

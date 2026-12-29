@@ -2,6 +2,7 @@ namespace blood_short_url
 
 struct Config {
     database_url: str, domain: str, host: str, port: u16, ttl: i64, capacity: u64, secret: str, production: bool,
+    admin_password: Option<str>,
 }
 struct StartupError { msg: str }
 
@@ -70,18 +71,28 @@ fn settings_from(snap: config.Snapshot) -> Config fails { std.sys.IoError } {
     if port < 1 || port > 65535 { fail std.sys.IoError { kind: .Denied, path: "PORT" } }
     let secret = (snap.get_str("SECRET_KEY") ?? "").trim()
     if secret.is_empty() || weak(secret, 16) { fail std.sys.IoError { kind: .Denied, path: "SECRET_KEY" } }
+    let raw_password = (snap.get_str("ADMIN_PASSWORD") ?? "").trim()
+    let admin_password: Option<str> = if raw_password.is_empty() {
+        .None
+    } else {
+        if units(raw_password) < 12 || weak(raw_password, 12) || safely_equal(raw_password, secret) {
+            fail std.sys.IoError { kind: .Denied, path: "ADMIN_PASSWORD" }
+        }
+        .Some(raw_password)
+    }
     let domain = auth_domain(auth_env(snap, "DOMAIN", "http://localhost:$port"))
     if !valid_domain(domain) { fail std.sys.IoError { kind: .Denied, path: "DOMAIN" } }
     let database_url = (snap.get_str("DATABASE_URL") ?? "").trim()
     if database_url.is_empty() { fail std.sys.IoError { kind: .Denied, path: "DATABASE_URL" } }
     let ttl = std.num.max(0i64, auth_number(snap, "CACHE_TTL", 7200)?)
     let capacity = std.num.max(1i64, auth_number(snap, "CACHE_MAX_KEYS", 5000)?).to_u64()
-    Config { database_url, domain, host, port: port.to_u16(), ttl, capacity, secret, production }
+    Config { database_url, domain, host, port: port.to_u16(), ttl, capacity, secret, production, admin_password }
 }
 fn config_reason(err: std.sys.IoError) -> str {
     match err.path {
         "DATABASE_URL" => "DATABASE_URL must be set to file:<path> without query or fragment",
         "SECRET_KEY" => "SECRET_KEY must be set to at least 16 characters and must not be a placeholder",
+        "ADMIN_PASSWORD" => "ADMIN_PASSWORD must be at least 12 characters, must not be a placeholder, and must differ from SECRET_KEY",
         "HOST" => "HOST must be a supported IPv4 address or localhost; non-production only allows 127.0.0.1 or localhost",
         "DOMAIN" => "DOMAIN must be a valid http(s) origin without path, query, fragment, or userinfo",
         "PORT" => "PORT must be an integer between 1 and 65535",
@@ -106,10 +117,4 @@ fn safely_equal(left: str, right: str) -> bool {
     let l = std.crypto.sha256(left)
     let r = std.crypto.sha256(right)
     std.crypto.ct_eq_fixed(l, r)
-}
-// The only management authentication now is an exact Secret-key header.
-fn protect(cfg: Config, req: http.Request) -> Option<http.Response> {
-    let .Some(key) = req.header("secret-key") else { return .Some(error(401,"AUTH_REQUIRED","Unauthorized")) }
-    if !safely_equal(key, cfg.secret) { return .Some(error(401,"AUTH_REQUIRED","Unauthorized")) }
-    .None
 }

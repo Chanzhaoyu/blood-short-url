@@ -1,0 +1,67 @@
+namespace blood_short_url
+
+const SESSION_TTL_MS: i64 = 28800000
+const SESSION_MAX: u64 = 64
+const LOGIN_MAX_FAILURES: u64 = 5
+const LOGIN_WINDOW_MS: i64 = 60000
+
+struct SessionToken { token: str, expires_at: i64 }
+
+struct Sessions {
+    tokens: std.OrderedMap<str, i64> = std.OrderedMap.new<str, i64>(),
+    failures: Vec<i64> = [],
+}
+
+fn session_purge(mut sessions: Sessions, at: i64) {
+    let expired: Vec<str> = []
+    for key in sessions.tokens.keys() {
+        let expires = sessions.tokens.get_cloned(key) ?? { continue }
+        if expires <= at { expired.push(key.clone()) }
+    }
+    for key in expired { let _ = sessions.tokens.remove(key) }
+}
+
+fn session_create(mut sessions: Sessions, at: i64) -> Option<SessionToken> needs { std.sys.Random } {
+    let bytes = std.sys.Random.bytes(32) ?? { return .None }
+    let token = std.enc.hex_str(bytes)
+    session_purge(mut sessions, at)
+    while sessions.tokens.len() >= SESSION_MAX {
+        let oldest = sessions.tokens.key_at(0) ?? { break }
+        let _ = sessions.tokens.remove(oldest)
+    }
+    let expires_at = at + SESSION_TTL_MS
+    sessions.tokens.insert(token.clone(), expires_at)
+    .Some(SessionToken { token, expires_at })
+}
+
+fn session_valid(mut sessions: Sessions, token: str, at: i64) -> bool {
+    session_purge(mut sessions, at)
+    let .Some(expires) = sessions.tokens.get_cloned(token) else { return false }
+    expires > at
+}
+
+fn session_revoke(mut sessions: Sessions, token: str, at: i64) -> bool {
+    if !session_valid(mut sessions, token, at) { return false }
+    sessions.tokens.remove(token).is_some()
+}
+
+fn login_blocked(sessions: Sessions, at: i64) -> bool {
+    let recent: u64 = 0
+    for failed_at in sessions.failures {
+        if failed_at > at - LOGIN_WINDOW_MS { recent += 1 }
+    }
+    recent >= LOGIN_MAX_FAILURES
+}
+
+fn login_record_failure(mut sessions: Sessions, at: i64) {
+    let kept: Vec<i64> = []
+    for failed_at in sessions.failures {
+        if failed_at > at - LOGIN_WINDOW_MS { kept.push(failed_at) }
+    }
+    sessions.failures = move kept
+    sessions.failures.push(at)
+}
+
+fn login_clear_failures(mut sessions: Sessions) {
+    sessions.failures.clear()
+}
