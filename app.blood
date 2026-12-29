@@ -48,8 +48,19 @@ fn html_not_found() -> http.Response {
     http.Response.text(404, "<!doctype html><meta charset=utf-8><title>404</title><h1>Not Found</h1>").with_content_type("text/html; charset=utf-8")
 }
 
+fn health(mut s: Service) -> http.Response needs { std.sys.Fs, std.sys.Stdio } {
+    match try s.db.query("SELECT 1") {
+        .Ok(_) => http_json(200, "{\"status\":\"ok\"}"),
+        .Err(_) => {
+            std.sys.Stdio.eprintln("Health check failure: database unavailable")
+            http_json(503, "{\"status\":\"fail\",\"code\":\"DATABASE_UNAVAILABLE\"}")
+        }
+    }
+}
+
 fn handle_request(mut s: Service, mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let id = req.route_id
+    if id == 9 { return health(mut s) }
     if id >= 1 && id <= 7 { return handle_api(mut s, req, id) }
     if id == 8 {
         let code = req.param(0) ?? ""
@@ -93,6 +104,7 @@ layer App.Live(move state: std.sync.Mutex<Service>): http.App needs { std.sys.Fs
         b.add(.Get, "/api/url/{uniqueCode}/detail", 6)?
         b.add(.Patch, "/api/url/{uniqueCode}/detail", 7)?
         b.add(.Get, "/{uniqueCode}", 8)?
+        b.add(.Get, "/health", 9)?
     }
     fn handle(mut req: http.Request) -> http.Response {
         std.sync.Mutex.with(state, |mut s| -> http.Response { handle_request(mut s, mut req) })

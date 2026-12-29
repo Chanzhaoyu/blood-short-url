@@ -89,7 +89,7 @@ fn target_url(obj: std.json.Value) -> str fails { ApiError } {
 }
 fn reserved(code: str) -> bool {
     match std.text.ascii_lower_str(code) {
-        "admin" | "api" | "assets" | "docs" | "favicon.ico" | "favicon.png" | "robots.txt" | "sitemap.xml" | "theme.js" => true,
+        "admin" | "api" | "assets" | "docs" | "favicon.ico" | "favicon.png" | "health" | "robots.txt" | "sitemap.xml" | "theme.js" => true,
         _ => false,
     }
 }

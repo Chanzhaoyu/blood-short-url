@@ -80,6 +80,7 @@ blood build --release blood_short_url.main -o release/short-url
 
 | 方法与路径 | 说明 |
 |---|---|
+| `GET /health` | 公开健康检查，不要求 `Secret-key`；SQLite 可用时返回 200，否则返回 503 |
 | `GET /{uniqueCode}` | 公开跳转：有效短链返回 302 与原始 `Location`；其他情况返回 404 HTML |
 | `POST /api/url/shorten` | 创建短链，返回 201 |
 | `GET /api/url/page` | 筛选并分页列出短链 |
@@ -100,6 +101,20 @@ blood build --release blood_short_url.main -o release/short-url
 ```json
 {"data": null, "status": "Fail", "code": "CODE_TAKEN", "msg": "短码已被占用"}
 ```
+
+### 健康检查
+
+`GET /health` 不需要 `Secret-key`，对 SQLite 执行 `SELECT 1` 检查存储可用性：
+
+```sh
+curl -i http://127.0.0.1:9031/health
+```
+
+```json
+{"status":"ok"}
+```
+
+SQLite 查询失败时返回 `503` 与 `{"status":"fail","code":"DATABASE_UNAVAILABLE"}`，同时向 stderr 输出错误日志。`HEAD /health` 同样可用；`health` 是保留短码，不能用于创建短链。
 
 ### 创建示例
 
@@ -153,6 +168,7 @@ curl -X POST http://127.0.0.1:9031/api/url/shorten \
 ```text
 .
 ├── app.blood               # HTTP 路由、启动、SQLite 初始化
+├── app_tests.blood         # 健康检查测试
 ├── auth/
 │   ├── auth.blood          # .env 配置加载、域名归一化、Secret-key 鉴权
 │   └── auth_tests.blood    # 鉴权与配置校验测试

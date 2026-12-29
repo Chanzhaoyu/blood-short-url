@@ -1,0 +1,22 @@
+namespace blood_short_url
+
+test "health checks SQLite and returns JSON status" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        let cfg = Config {
+            database_url: "file:/health.db", domain: "http://127.0.0.1:9031", host: "127.0.0.1",
+            port: 9031, ttl: 60, capacity: 10, secret: "test-secret", production: false,
+        }
+        let db = bsqlite.Database.open_rw("/health.db")?
+        let init = try db_init(mut db, cfg)
+        if init is .Err(e) {
+            bsqlite.Database.close(move db)
+            fail e
+        }
+        let state = std.sync.Mutex.new(Service { cfg, db: move db })
+        defer release_state(move state)
+        let ok = std.sync.Mutex.with(state, |mut s| -> http.Response { health(mut s) })
+        assert ok.status == 200
+        assert ok.content_type == "application/json; charset=utf-8"
+        assert ok.body == http.Body.Text("{\"status\":\"ok\"}")
+    }
+}
