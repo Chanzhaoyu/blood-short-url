@@ -58,18 +58,13 @@ blood build --release blood_short_url.main -o release/short-url
 
 ## 构建与部署
 
+### 构建与本地运行
+
 ```sh
 blood build --release blood_short_url.main -o release/short-url
 ```
 
-`release/` 是约定的构建输出目录，已加入 `.gitignore`。部署时将 `release/short-url` 与 `.env` 放到同一目录，并在该目录运行：
-
-```sh
-./short-url init
-./short-url
-```
-
-生产环境 `.env` 示例：
+`release/` 是约定的构建输出目录，已加入 `.gitignore`。生产环境 `.env` 示例：
 
 ```sh
 NODE_ENV=production
@@ -80,6 +75,89 @@ DOMAIN=https://s.example.com
 HOST=0.0.0.0
 PORT=9031
 ```
+
+### systemd 部署（非 root）
+
+仓库提供 `deploy/short-url.service`。以下步骤以 `shorturl` 用户、`/var/lib/short-url` 作为工作目录和数据库目录为例：
+
+```sh
+# 1. 创建专用的非 root 用户与数据目录
+sudo useradd --system --home-dir /var/lib/short-url --shell /usr/sbin/nologin shorturl
+sudo install -d -o shorturl -g shorturl -m 0750 /var/lib/short-url
+
+# 2. 安装二进制
+sudo install -o root -g root -m 0755 release/short-url /usr/local/bin/short-url
+
+# 3. 写入 /var/lib/short-url/.env（参考上面的生产示例；密钥文件仅服务用户可读）
+sudo install -o root -g shorturl -m 0640 /dev/null /var/lib/short-url/.env
+sudo editor /var/lib/short-url/.env
+
+# 4. 首次初始化数据库（生产环境正常启动不会自动建库）
+sudo -u shorturl sh -c 'cd /var/lib/short-url && /usr/local/bin/short-url init'
+
+# 5. 安装并启动 systemd 服务
+sudo install -m 0644 deploy/short-url.service /etc/systemd/system/short-url.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now short-url
+
+# 6. 验证
+curl -i http://127.0.0.1:9031/health
+sudo journalctl -u short-url -f
+```
+
+`short-url.service` 使用 `User=shorturl`、`WorkingDirectory=/var/lib/short-url`、`Restart=on-failure`，并限制文件系统写入范围仅为数据目录。部署前可按主机路径调整 `User`、`Group`、`WorkingDirectory`、`ExecStart` 与 `ReadWritePaths`。
+
+### 升级
+
+当前版本仅支持第一版数据库结构，不执行自动迁移。升级前先备份数据库，再替换二进制并重启：
+
+```sh
+# 备份（见下方“备份与恢复”）
+sudo systemctl stop short-url
+sudo install -o root -g root -m 0755 release/short-url /usr/local/bin/short-url
+sudo systemctl start short-url
+curl -fsS http://127.0.0.1:9031/health
+```
+
+替换前确保 `release/short-url` 是由目标提交构建的发布产物。启动失败时服务不会继续监听，先查看 `journalctl -u short-url -n 100 --no-pager` 的具体原因，再决定回滚二进制或恢复备份。
+
+### 备份与恢复
+
+备份必须保证一致性，任选一种方式：
+
+1. 在线备份（推荐，服务运行中即可执行，使用 SQLite 在线备份 API）：
+
+```sh
+BACKUP=/var/backups/short-url-$(date +%Y%m%d-%H%M%S).db
+sudo mkdir -p /var/backups
+sudo sqlite3 /var/lib/short-url/short-url.db ".backup '$BACKUP'"
+sudo sqlite3 "$BACKUP" "PRAGMA integrity_check;"
+```
+
+2. 停服务后复制（简单可靠；正常关闭后 `-wal`/`-shm` 已完成检查点并被清理）：
+
+```sh
+BACKUP=/var/backups/short-url-$(date +%Y%m%d-%H%M%S).db
+sudo mkdir -p /var/backups
+sudo systemctl stop short-url
+sudo cp -a /var/lib/short-url/short-url.db "$BACKUP"
+sudo systemctl start short-url
+```
+
+如果服务异常退出后目录中仍有 `short-url.db-wal` 或 `short-url.db-shm`，要么先重新启动并正常停止一次让检查点完成，要么复制整个数据库目录（包含 `-wal`/`-shm`）。`.env` 含密钥，单独以受限权限备份，不要提交到 Git。
+
+恢复步骤：
+
+```sh
+sudo systemctl stop short-url
+sudo install -o shorturl -g shorturl -m 0600 "$BACKUP" /var/lib/short-url/short-url.db
+# 若目标目录有残留 sidecar，确保服务已停止后移除
+sudo rm -f /var/lib/short-url/short-url.db-wal /var/lib/short-url/short-url.db-shm
+sudo systemctl start short-url
+curl -fsS http://127.0.0.1:9031/health
+```
+
+恢复后通过 `/admin` 或 `GET /api/url/page` 确认数据，并检查 `journalctl -u short-url` 无启动错误。
 
 ## 日志
 
@@ -195,10 +273,16 @@ curl -X POST http://127.0.0.1:9031/api/url/shorten \
 ```text
 .
 ├── app.blood               # HTTP 路由、启动、SQLite 初始化
-├── app_tests.blood         # 健康检查测试
+├── app_tests.blood         # 健康检查、初始化、文档与管理页测试
+├── admin/
+│   └── admin.blood         # /admin 内嵌管理页面
 ├── auth/
 │   ├── auth.blood          # .env 配置加载、域名归一化、Secret-key 鉴权
 │   └── auth_tests.blood    # 鉴权与配置校验测试
+├── deploy/
+│   └── short-url.service   # systemd 部署单元
+├── docs/
+│   └── openapi.blood       # /openapi.json 与 /docs 静态内容
 ├── url/
 │   ├── links.blood         # 缓存与短链创建、更新、删除
 │   ├── links_tests.blood   # LRU 缓存与 SQLite 生命周期测试

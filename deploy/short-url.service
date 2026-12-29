@@ -1,0 +1,29 @@
+[Unit]
+Description=Blood Short URL service
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=shorturl
+Group=shorturl
+WorkingDirectory=/var/lib/short-url
+ExecStart=/usr/local/bin/short-url
+Restart=on-failure
+RestartSec=2
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/short-url
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -32,6 +32,7 @@
 - `admin/`：内嵌的 `/admin` 管理页面（`admin.blood`）。
 - 测试文件：与源文件同目录的 `*_tests.blood`，`blood build` 自动跳过，`blood test` 自动发现。
 - `.env.example`：配置模板；本地 `.env` 被忽略。
+- `deploy/short-url.service`：systemd 非 root 部署单元（`WorkingDirectory=/var/lib/short-url`、`Restart=on-failure`）。
 - `release/`：构建输出目录，已忽略。
 - `.blood/` 与构建产物（`/short-url`、`/blood_short_url` 等）已忽略。
 
@@ -80,6 +81,7 @@ cp .env.example .env
 | `url/model.blood` | `ApiError`、JSON 助手、日期/长度/URL/短码校验、`Link` 映射 |
 | `docs/openapi.blood` | 静态 OpenAPI 3.0.3 JSON 与 `/docs` HTML |
 | `admin/admin.blood` | `/admin` 内嵌 HTML、哈希 CSP |
+| `deploy/short-url.service` | systemd 部署单元 |
 | `*_tests.blood` | 同目录同命名空间测试：`app_tests`、`auth/auth_tests`、`url/filters_tests`、`url/links_tests`、`url/model_tests` |
 | `.env.example` | 配置模板（复制为 `.env`） |
 
