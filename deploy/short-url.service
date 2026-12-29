@@ -23,6 +23,8 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictSUIDSGID=true
 LockPersonality=true
 ReadWritePaths=/var/lib/short-url
+# Static frontend installed from web/dist and referenced by WEB_DIR in .env.
+ReadOnlyPaths=-/usr/local/share/short-url
 UMask=0077
 
 [Install]
