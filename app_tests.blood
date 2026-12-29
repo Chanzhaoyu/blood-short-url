@@ -98,7 +98,7 @@ test "docs and openapi expose complete API metadata" {
     assert openapi.status == 200 && openapi.content_type == "application/json; charset=utf-8"
     let parsed = std.json.Value.parse(OPENAPI_DOCUMENT.clone())?
     assert parsed.is_object()
-    for path in ["/health", "/api/url/page", "/api/url/shorten", "/api/url/{uniqueCode}", "/api/url/{uniqueCode}/detail", "/{uniqueCode}", "/openapi.json", "/docs"] {
+    for path in ["/health", "/api/url/page", "/api/url/shorten", "/api/url/{uniqueCode}", "/api/url/{uniqueCode}/detail", "/{uniqueCode}", "/openapi.json", "/docs", "/admin"] {
         assert OPENAPI_DOCUMENT.contains("\"$path\"")
     }
     assert OPENAPI_DOCUMENT.contains("\"Secret-key\"") && OPENAPI_DOCUMENT.contains("\"Error\"")
@@ -106,4 +106,16 @@ test "docs and openapi expose complete API metadata" {
     assert page.status == 200 && page.content_type == "text/html; charset=utf-8"
     assert page.headers.contains("Content-Security-Policy")
     assert DOCS_HTML.contains("/api/url/shorten") && DOCS_HTML.contains("curl") && DOCS_HTML.contains("Secret-key")
+}
+
+test "admin page is embedded with sessionStorage and hash CSP" {
+    let page = admin_page()
+    assert page.status == 200 && page.content_type == "text/html; charset=utf-8"
+    assert page.headers.contains("Content-Security-Policy")
+    assert page.headers.contains("script-src 'sha256-") && page.headers.contains("style-src 'sha256-")
+    assert !page.headers.contains("unsafe-inline")
+    assert ADMIN_HTML.contains("sessionStorage") && !ADMIN_HTML.contains("localStorage")
+    assert ADMIN_HTML.contains("textContent") && !ADMIN_HTML.contains("innerHTML")
+    assert ADMIN_HTML.contains("/api/url/shorten") && ADMIN_HTML.contains("navigator.clipboard")
+    assert ADMIN_HTML.contains("confirm(")
 }

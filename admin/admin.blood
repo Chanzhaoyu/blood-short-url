@@ -1,0 +1,422 @@
+namespace blood_short_url
+
+const ADMIN_HTML: str = r##"<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Short URL Admin</title>
+<style>
+*{box-sizing:border-box}
+body{font-family:system-ui,-apple-system,sans-serif;margin:0;background:#f3f4f6;color:#111827;line-height:1.5}
+header{background:#111827;color:#fff;padding:1rem 1.5rem;display:flex;justify-content:space-between;align-items:center;gap:1rem}
+header h1{font-size:1.25rem;margin:0}
+header a{color:#93c5fd}
+main{max-width:1200px;margin:1.5rem auto;padding:0 1rem}
+section{background:#fff;border:1px solid #e5e7eb;border-radius:8px;padding:1rem;margin-bottom:1rem}
+h2{font-size:1rem;margin:0 0 .75rem}
+label{display:block;font-size:.875rem;margin-bottom:.5rem}
+input,textarea,button{font:inherit}
+input[type=text],input[type=password],input[type=search]{width:100%;max-width:32rem;padding:.45rem .6rem;border:1px solid #d1d5db;border-radius:4px;background:#fff}
+textarea{width:100%;min-height:4.5rem;padding:.45rem .6rem;border:1px solid #d1d5db;border-radius:4px}
+button{padding:.45rem .8rem;border:1px solid #d1d5db;border-radius:4px;background:#fff;cursor:pointer}
+button.primary{background:#111827;color:#fff;border-color:#111827}
+button.danger{color:#b91c1c;border-color:#fca5a5}
+button:disabled{opacity:.5;cursor:not-allowed}
+.row{display:flex;gap:.75rem;flex-wrap:wrap;align-items:flex-end}
+.field{flex:1 1 16rem}
+.inline{display:flex;gap:.75rem;align-items:center;flex-wrap:wrap}
+.toolbar{display:flex;gap:.5rem;flex-wrap:wrap;margin-bottom:.75rem}
+.table-wrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:.875rem}
+th,td{border-bottom:1px solid #e5e7eb;padding:.5rem;text-align:left;vertical-align:top;word-break:break-word}
+th{background:#f9fafb;white-space:nowrap}
+.actions{display:flex;gap:.35rem;flex-wrap:wrap}
+.actions button{font-size:.8rem;padding:.25rem .45rem}
+.pager{display:flex;gap:.75rem;align-items:center;margin-top:.75rem}
+.status{color:#4b5563;font-size:.875rem;min-height:1.25rem}
+.error{color:#b91c1c}
+#toast{position:fixed;bottom:1rem;right:1rem;background:#111827;color:#fff;padding:.6rem .9rem;border-radius:6px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:28rem}
+#toast.show{opacity:1}
+.muted{color:#6b7280}
+.badge{display:inline-block;padding:.05rem .4rem;border-radius:999px;font-size:.75rem}
+.badge.on{background:#dcfce7;color:#166534}
+.badge.off{background:#fee2e2;color:#991b1b}
+</style>
+</head>
+<body>
+<header>
+<h1>Short URL Admin</h1>
+<a href="/docs">API 文档</a>
+</header>
+<main>
+<section>
+<h2>访问密钥</h2>
+<div class="inline">
+<label for="secret-key">Secret-key</label>
+<input id="secret-key" type="password" autocomplete="off" spellcheck="false" placeholder="输入 Secret-key">
+<button id="save-key" class="primary" type="button">保存并加载</button>
+</div>
+<p id="auth-status" class="status"></p>
+</section>
+
+<section>
+<h2 id="form-title">新建短链</h2>
+<form id="link-form">
+<div class="row">
+<div class="field"><label for="field-url">目标 URL（必填）</label><input id="field-url" type="text" spellcheck="false" placeholder="https://example.com/path"></div>
+<div class="field"><label for="field-code">自定义短码（可选）</label><input id="field-code" type="text" spellcheck="false" placeholder="3-32 位字母数字 _ -"></div>
+</div>
+<div class="row">
+<div class="field"><label for="field-remark">备注</label><input id="field-remark" type="text"></div>
+<div class="field"><label for="field-expired">到期时间（可选）</label><input id="field-expired" type="text" spellcheck="false" placeholder="2026-01-01T00:00:00Z 或留空"></div>
+</div>
+<div class="field"><label for="field-extends">扩展信息</label><textarea id="field-extends"></textarea></div>
+<div class="inline">
+<label><input id="field-enabled" type="checkbox" checked> 启用</label>
+<button id="submit-link" class="primary" type="submit">创建</button>
+<button id="cancel-edit" type="button" hidden>取消编辑</button>
+</div>
+</form>
+</section>
+
+<section>
+<h2>短链列表</h2>
+<div class="toolbar">
+<input id="search" type="search" placeholder="搜索 URL、短码、备注">
+<button id="search-button" type="button">搜索</button>
+<button id="clear-search" type="button">清空</button>
+<button id="reload" type="button">刷新</button>
+</div>
+<p id="list-status" class="status"></p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>ID</th><th>短码</th><th>短链</th><th>目标 URL</th><th>备注</th><th>状态</th><th>到期时间</th><th>操作</th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+</div>
+<div class="pager">
+<button id="prev" type="button">上一页</button>
+<span id="page-info">第 1 / 1 页</span>
+<button id="next" type="button">下一页</button>
+</div>
+</section>
+</main>
+<div id="toast" role="status" aria-live="polite"></div>
+<script>
+(function () {
+  'use strict';
+  var STORAGE_KEY = 'shortUrl.admin.secretKey';
+  var LIMIT = 20;
+  var state = { secret: '', page: 1, total: 0, q: '', editing: '' };
+
+  function el(id) { return document.getElementById(id); }
+
+  function toast(message) {
+    var node = el('toast');
+    node.textContent = message;
+    node.classList.add('show');
+    window.clearTimeout(toast.timer);
+    toast.timer = window.setTimeout(function () { node.classList.remove('show'); }, 2600);
+  }
+
+  function setStatus(id, message, isError) {
+    var node = el(id);
+    node.textContent = message;
+    node.classList.toggle('error', !!isError);
+  }
+
+  function getKey() {
+    return sessionStorage.getItem(STORAGE_KEY) || '';
+  }
+
+  function saveKey(value) {
+    state.secret = value;
+    if (value) {
+      sessionStorage.setItem(STORAGE_KEY, value);
+    } else {
+      sessionStorage.removeItem(STORAGE_KEY);
+    }
+  }
+
+  function api(path, options) {
+    options = options || {};
+    var headers = { 'Secret-key': state.secret };
+    var init = { method: options.method || 'GET', headers: headers, cache: 'no-store' };
+    if (options.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(options.body);
+    }
+    return fetch(path, init).then(function (response) {
+      return response.text().then(function (text) {
+        var payload = null;
+        try { payload = text ? JSON.parse(text) : null; } catch (err) { payload = null; }
+        if (!response.ok) {
+          var code = payload && payload.code ? payload.code : 'HTTP_' + response.status;
+          var msg = payload && payload.msg ? payload.msg : '请求失败';
+          var failure = new Error(code + ': ' + msg);
+          failure.status = response.status;
+          throw failure;
+        }
+        return payload;
+      });
+    });
+  }
+
+  function showError(prefix, err) {
+    var message = prefix + (err && err.message ? err.message : String(err));
+    setStatus('list-status', message, true);
+    if (err && err.status === 401) {
+      setStatus('auth-status', '密钥无效或未提供', true);
+    }
+    toast(message);
+  }
+
+  function resetForm() {
+    state.editing = '';
+    el('form-title').textContent = '新建短链';
+    el('field-url').value = '';
+    el('field-code').value = '';
+    el('field-code').disabled = false;
+    el('field-remark').value = '';
+    el('field-extends').value = '';
+    el('field-expired').value = '';
+    el('field-enabled').checked = true;
+    el('submit-link').textContent = '创建';
+    el('cancel-edit').hidden = true;
+  }
+
+  function beginEdit(item) {
+    state.editing = item.uniqueCode;
+    el('form-title').textContent = '编辑短链：' + item.uniqueCode;
+    el('field-url').value = item.url;
+    el('field-code').value = item.uniqueCode;
+    el('field-code').disabled = true;
+    el('field-remark').value = item.remark;
+    el('field-extends').value = item.extendsStr;
+    el('field-expired').value = item.expiredAt || '';
+    el('field-enabled').checked = !!item.isEnabled;
+    el('submit-link').textContent = '保存修改';
+    el('cancel-edit').hidden = false;
+    el('link-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function cell(row, text) {
+    var td = document.createElement('td');
+    td.textContent = text === null || text === undefined ? '' : String(text);
+    row.appendChild(td);
+    return td;
+  }
+
+  function button(label, className, handler) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    if (className) { b.className = className; }
+    b.addEventListener('click', handler);
+    return b;
+  }
+
+  function renderRows(items) {
+    var tbody = el('rows');
+    while (tbody.firstChild) { tbody.removeChild(tbody.firstChild); }
+    if (!items.length) {
+      var empty = document.createElement('tr');
+      var emptyCell = document.createElement('td');
+      emptyCell.colSpan = 8;
+      emptyCell.className = 'muted';
+      emptyCell.textContent = '暂无数据';
+      empty.appendChild(emptyCell);
+      tbody.appendChild(empty);
+      return;
+    }
+    items.forEach(function (item) {
+      var tr = document.createElement('tr');
+      cell(tr, item.id);
+      cell(tr, item.uniqueCode);
+      cell(tr, item.shortUrl);
+      cell(tr, item.url);
+      cell(tr, item.remark);
+      var statusCell = cell(tr, '');
+      var badge = document.createElement('span');
+      badge.className = 'badge ' + (item.isEnabled ? 'on' : 'off');
+      badge.textContent = item.isEnabled ? '已启用' : '已停用';
+      statusCell.appendChild(badge);
+      cell(tr, item.expiredAt || '永久');
+      var actions = document.createElement('td');
+      var wrap = document.createElement('div');
+      wrap.className = 'actions';
+      wrap.appendChild(button('编辑', '', function () { beginEdit(item); }));
+      wrap.appendChild(button(item.isEnabled ? '停用' : '启用', '', function () { toggleLink(item); }));
+      wrap.appendChild(button('复制短链', '', function () { copyLink(item.shortUrl); }));
+      wrap.appendChild(button('删除', 'danger', function () { removeLink(item); }));
+      actions.appendChild(wrap);
+      tr.appendChild(actions);
+      tbody.appendChild(tr);
+    });
+  }
+
+  function updatePager() {
+    var pages = Math.max(1, Math.ceil(state.total / LIMIT));
+    el('page-info').textContent = '第 ' + state.page + ' / ' + pages + ' 页（共 ' + state.total + ' 条）';
+    el('prev').disabled = state.page <= 1;
+    el('next').disabled = state.page >= pages;
+  }
+
+  function loadList(resetPage) {
+    if (!state.secret) {
+      setStatus('list-status', '请先输入并保存 Secret-key', true);
+      return Promise.resolve();
+    }
+    if (resetPage) { state.page = 1; }
+    var query = new URLSearchParams();
+    query.set('limit', String(LIMIT));
+    query.set('page', String(state.page));
+    if (state.q) { query.set('q', state.q); }
+    setStatus('list-status', '加载中...', false);
+    return api('/api/url/page?' + query.toString(), { method: 'GET' }).then(function (payload) {
+      var items = payload && Array.isArray(payload.data) ? payload.data : [];
+      state.total = payload && typeof payload.count === 'number' ? payload.count : 0;
+      var pages = Math.max(1, Math.ceil(state.total / LIMIT));
+      if (state.page > pages) {
+        state.page = pages;
+        return loadList(false);
+      }
+      renderRows(items);
+      updatePager();
+      setStatus('list-status', '共 ' + state.total + ' 条', false);
+      setStatus('auth-status', '密钥有效', false);
+    }).catch(function (err) {
+      showError('加载失败：', err);
+    });
+  }
+
+  function submitLink(event) {
+    event.preventDefault();
+    var url = el('field-url').value.trim();
+    if (!url) {
+      toast('目标 URL 不能为空');
+      return;
+    }
+    var expired = el('field-expired').value.trim();
+    var base = {
+      url: url,
+      remark: el('field-remark').value,
+      extendsStr: el('field-extends').value,
+      isEnabled: el('field-enabled').checked,
+      expiredAt: expired || null
+    };
+    var request;
+    if (state.editing) {
+      request = api('/api/url/' + encodeURIComponent(state.editing), { method: 'PATCH', body: base });
+    } else {
+      var code = el('field-code').value.trim();
+      if (code) { base.uniqueCode = code; }
+      request = api('/api/url/shorten', { method: 'POST', body: base });
+    }
+    request.then(function () {
+      toast(state.editing ? '更新成功' : '创建成功');
+      resetForm();
+      return loadList(true);
+    }).catch(function (err) {
+      showError('保存失败：', err);
+    });
+  }
+
+  function toggleLink(item) {
+    api('/api/url/' + encodeURIComponent(item.uniqueCode), {
+      method: 'PATCH', body: { isEnabled: !item.isEnabled }
+    }).then(function () {
+      toast(item.isEnabled ? '已停用' : '已启用');
+      return loadList(false);
+    }).catch(function (err) {
+      showError('操作失败：', err);
+    });
+  }
+
+  function removeLink(item) {
+    if (!window.confirm('确定删除短链 ' + item.uniqueCode + ' 吗？此操作会将其停用并从列表移除。')) {
+      return;
+    }
+    api('/api/url/' + encodeURIComponent(item.uniqueCode), { method: 'DELETE' }).then(function () {
+      toast('已删除');
+      return loadList(false);
+    }).catch(function (err) {
+      showError('删除失败：', err);
+    });
+  }
+
+  function copyLink(text) {
+    if (!navigator.clipboard || !navigator.clipboard.writeText) {
+      toast('当前浏览器不支持剪贴板 API');
+      return;
+    }
+    navigator.clipboard.writeText(text).then(function () {
+      toast('已复制短链');
+    }).catch(function () {
+      toast('复制失败，请手动复制');
+    });
+  }
+
+  el('save-key').addEventListener('click', function () {
+    var value = el('secret-key').value.trim();
+    if (!value) {
+      saveKey('');
+      setStatus('auth-status', '请输入 Secret-key', true);
+      return;
+    }
+    saveKey(value);
+    setStatus('auth-status', '密钥已保存到当前会话', false);
+    loadList(true);
+  });
+
+  el('link-form').addEventListener('submit', submitLink);
+  el('cancel-edit').addEventListener('click', function () { resetForm(); });
+  el('search-button').addEventListener('click', function () {
+    state.q = el('search').value.trim();
+    loadList(true);
+  });
+  el('search').addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      state.q = el('search').value.trim();
+      loadList(true);
+    }
+  });
+  el('clear-search').addEventListener('click', function () {
+    el('search').value = '';
+    state.q = '';
+    loadList(true);
+  });
+  el('reload').addEventListener('click', function () { loadList(false); });
+  el('prev').addEventListener('click', function () {
+    if (state.page > 1) { state.page -= 1; loadList(false); }
+  });
+  el('next').addEventListener('click', function () {
+    var pages = Math.max(1, Math.ceil(state.total / LIMIT));
+    if (state.page < pages) { state.page += 1; loadList(false); }
+  });
+
+  state.secret = getKey();
+  if (state.secret) {
+    el('secret-key').value = state.secret;
+    setStatus('auth-status', '已从当前会话读取密钥', false);
+    loadList(true);
+  } else {
+    setStatus('auth-status', '请输入 Secret-key 以加载数据', false);
+  }
+})();
+</script>
+</body>
+</html>
+"##
+
+const ADMIN_CSP: str = "default-src 'none'; script-src 'sha256-e9cjGMgaB2fxX78hWbEPyDa0sMmQzaTNlyDT+Wg8xWQ='; style-src 'sha256-pnWuMuXnZNlCO6jhsS3LBgmJiCb0M/yQQcGgVD3ua+0='; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+fn admin_page() -> http.Response {
+    http.Response.text(200, ADMIN_HTML.clone())
+        .with_content_type("text/html; charset=utf-8")
+        .with_header("Content-Security-Policy", ADMIN_CSP)
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Referrer-Policy", "no-referrer")
+}

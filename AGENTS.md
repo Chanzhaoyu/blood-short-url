@@ -17,6 +17,7 @@
   4. `GET /{uniqueCode}` 先查 `Cache`，未命中再查 SQLite；有效则返回原始 `Location` 的 302，否则返回极简 HTML 404。
   5. `GET /health` 不经过鉴权，对 SQLite 执行 `SELECT 1`；成功返回 200 JSON，失败记录 stderr 并返回 503 JSON。
   6. `GET /docs` 与 `GET /openapi.json` 公开返回内嵌在 `docs/openapi.blood` 的静态 HTML 与 OpenAPI 3.0.3 JSON；`/docs` 设置 CSP，不依赖外部 CDN。
+  7. `GET /admin` 公开返回内嵌在 `admin/admin.blood` 的原生 JS 管理页面；密钥仅存 `sessionStorage`，用户数据只用 `textContent` 渲染，CSP 使用脚本/样式哈希；数据仍走 `/api/url/*` 鉴权。
 - 写操作：`create_link` 绑定参数插入并回读；`apply_patch` 执行参数化更新并清缓存，调用方回读最新记录；`delete_link` 软删除并清缓存。短链响应的 `shortUrl` 始终由当前 `DOMAIN` 与短码重新拼接，不存入数据库。
 - 列表流程：`query_filter` 构建带绑定参数的 `WHERE`，`page_links` 执行计数与分页查询。
 
@@ -28,6 +29,7 @@
 - `auth/`：`.env` 配置加载、域名归一化与鉴权（`auth.blood`）及测试。
 - `url/`：短链缓存/存储（`links.blood`）、列表筛选（`filters.blood`）、数据模型与校验（`model.blood`）及对应测试。
 - `docs/`：内嵌的 OpenAPI 文档与静态 `/docs` 页面（`openapi.blood`）。
+- `admin/`：内嵌的 `/admin` 管理页面（`admin.blood`）。
 - 测试文件：与源文件同目录的 `*_tests.blood`，`blood build` 自动跳过，`blood test` 自动发现。
 - `.env.example`：配置模板；本地 `.env` 被忽略。
 - `release/`：构建输出目录，已忽略。
@@ -77,6 +79,7 @@ cp .env.example .env
 | `url/filters.blood` | 列表筛选 SQL、分页参数解析与列表响应 |
 | `url/model.blood` | `ApiError`、JSON 助手、日期/长度/URL/短码校验、`Link` 映射 |
 | `docs/openapi.blood` | 静态 OpenAPI 3.0.3 JSON 与 `/docs` HTML |
+| `admin/admin.blood` | `/admin` 内嵌 HTML、哈希 CSP |
 | `*_tests.blood` | 同目录同命名空间测试：`app_tests`、`auth/auth_tests`、`url/filters_tests`、`url/links_tests`、`url/model_tests` |
 | `.env.example` | 配置模板（复制为 `.env`） |
 
@@ -96,8 +99,8 @@ cp .env.example .env
 ## 测试与质量保障
 
 - 测试为同命名空间 `*_tests.blood` 中的 Blood `test "..."`，由 `blood test` 自动发现并运行。
-- 当前 14 个测试：
-  - `app_tests.blood`：`GET /health` 在 SQLite 可用时返回 200 JSON；`init` 生产模式幂等建库并保留数据、随后可正常启动；启动诊断包含数据库路径与缺表提示；`init` 自动创建缺失父目录；`/docs` 与 `/openapi.json` 返回完整文档且 OpenAPI JSON 可解析。
+- 当前 15 个测试：
+  - `app_tests.blood`：`GET /health` 在 SQLite 可用时返回 200 JSON；`init` 生产模式幂等建库并保留数据、随后可正常启动；启动诊断包含数据库路径与缺表提示；`init` 自动创建缺失父目录；`/docs` 与 `/openapi.json` 返回完整文档且 OpenAPI JSON 可解析；`/admin` 页面内嵌 CSP 哈希并使用 `sessionStorage`/`textContent`。
   - `auth/auth_tests.blood`：密钥比较、弱密钥/占位值判定、域名归一化；`.env` 解析与默认值回退；非法数字、缺失 `DATABASE_URL`、不支持的 `SECRET_KEY`/`HOST`、带路径 `DOMAIN` 与 `PORT=0` 的校验；配置错误消息包含失败键且不包含值。
   - `url/filters_tests.blood`：日期范围校验、字面搜索 SQL 结构与绑定参数数量、超大 `limit` 收敛、0 基 `offset` 边界。
   - `url/links_tests.blood`：LRU 刷新顺序与 TTL 到期边界；SQLite 创建、重复短码、启停、过期、软删除、缓存失效、自动短码与列表查询；旧数据 Unicode URL 跳转规范化。
