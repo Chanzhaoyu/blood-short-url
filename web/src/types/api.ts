@@ -708,7 +708,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Scalar API documentation page */
+        /** API documentation page */
         get: {
             parameters: {
                 query?: never;

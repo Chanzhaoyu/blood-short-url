@@ -595,7 +595,7 @@
     },
     "/docs": {
       "get": {
-        "summary": "Scalar API documentation page",
+        "summary": "API documentation page",
         "security": [],
         "responses": {
           "200": {

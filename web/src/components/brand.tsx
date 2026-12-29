@@ -4,9 +4,10 @@ import { useI18n } from "@/lib/i18n"
 
 interface BrandProps {
   to?: string
+  showBadge?: boolean
 }
 
-export function Brand({ to = "/admin" }: BrandProps) {
+export function Brand({ to = "/admin", showBadge = true }: BrandProps) {
   const { t } = useI18n()
   return (
     <Link to={to} className="flex items-center gap-3 text-foreground no-underline">
@@ -18,9 +19,11 @@ export function Brand({ to = "/admin" }: BrandProps) {
       </span>
       <span className="flex items-center gap-2">
         <span className="text-xl font-bold tracking-tight">Short Url</span>
-        <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
-          {t("brandSubtitle")}
-        </span>
+        {showBadge ? (
+          <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+            {t("brandSubtitle")}
+          </span>
+        ) : null}
       </span>
     </Link>
   )

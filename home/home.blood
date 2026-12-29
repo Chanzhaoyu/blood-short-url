@@ -1,0 +1,84 @@
+namespace blood_short_url
+
+const HOME_HTML: str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content='#f7f7f5' media="(prefers-color-scheme: light)">
+<meta name="theme-color" content='#0a0a0b' media="(prefers-color-scheme: dark)">
+<title>Short URL · Service Status</title>
+<style>
+:root{
+  color-scheme:light dark;
+  --bg:#f7f7f5;
+  --surface:rgba(255,255,255,.84);
+  --border:rgba(24,24,27,.08);
+  --fg:#18181b;
+  --muted:#71717a;
+  --hairline:rgba(24,24,27,.07);
+  --ok:#10b981;
+  --ok-soft:rgba(16,185,129,.16);
+  --grid:rgba(24,24,27,.035);
+  --shadow:0 1px 2px rgba(24,24,27,.04),0 18px 44px -28px rgba(24,24,27,.22);
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --bg:#0a0a0b;
+    --surface:rgba(24,24,27,.78);
+    --border:rgba(255,255,255,.09);
+    --fg:#fafafa;
+    --muted:#a1a1aa;
+    --hairline:rgba(255,255,255,.07);
+    --ok:#34d399;
+    --ok-soft:rgba(52,211,153,.14);
+    --grid:rgba(255,255,255,.03);
+    --shadow:0 1px 2px rgba(0,0,0,.3),0 18px 44px -24px rgba(0,0,0,.65);
+  }
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:20px;font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--fg);background:radial-gradient(560px 240px at 12% -12%,rgba(251,146,60,.13),transparent 70%),radial-gradient(480px 220px at 96% 112%,rgba(239,68,68,.09),transparent 70%),var(--bg);-webkit-font-smoothing:antialiased;transition:background-color .3s ease,color .3s ease}
+body::before{content:"";position:fixed;inset:0;pointer-events:none;background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:56px 56px;mask-image:radial-gradient(ellipse 60% 55% at 50% 50%,black,transparent);-webkit-mask-image:radial-gradient(ellipse 60% 55% at 50% 50%,black,transparent)}
+main{position:relative;width:min(100%,360px);padding:22px 24px;border-radius:18px;border:1px solid var(--border);background:var(--surface);-webkit-backdrop-filter:blur(16px) saturate(130%);backdrop-filter:blur(16px) saturate(130%);box-shadow:var(--shadow);display:flex;flex-direction:column;gap:17px}
+.brand{display:flex;align-items:center;gap:9px}
+.logo{display:flex;width:28px;height:28px;align-items:center;justify-content:center;flex-direction:column;gap:3px;border-radius:8px;background:linear-gradient(135deg,#f97316,#ea580c);box-shadow:0 4px 10px -4px rgba(234,88,12,.55),inset 0 1px 0 rgba(255,255,255,.25)}
+.logo span{display:block;height:2.5px;border-radius:999px;background:#fff}
+.logo span:first-child{width:14px}
+.logo span:last-child{width:9px}
+.name{font-size:14px;font-weight:650;letter-spacing:-.01em}
+.badge{margin-left:auto;padding:2px 6px;border:1px solid var(--border);border-radius:6px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;letter-spacing:.08em;color:var(--muted)}
+.status{display:flex;align-items:center;gap:11px;padding-top:16px;border-top:1px solid var(--hairline)}
+.indicator{position:relative;display:grid;place-items:center;width:20px;height:20px;flex:none}
+.indicator::before{content:"";position:absolute;width:16px;height:16px;border-radius:50%;background:var(--ok-soft);animation:ping 2.4s cubic-bezier(0,0,.2,1) infinite}
+.dot{position:relative;width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)}
+.label{margin:0 0 2px;font-size:10px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+h1{margin:0;font-size:17px;font-weight:600;letter-spacing:-.01em;line-height:1.35}
+@keyframes ping{0%{transform:scale(.55);opacity:.75}75%,100%{transform:scale(1.75);opacity:0}}
+@media (max-width:420px){
+  body{padding:16px}
+  main{padding:18px 20px;border-radius:16px}
+}
+@media (prefers-reduced-motion:reduce){
+  .indicator::before{animation:none;opacity:.5}
+}
+</style>
+</head>
+<body>
+<main>
+  <div class="brand">
+    <span class="logo" aria-hidden="true"><span></span><span></span></span>
+    <span class="name">Short URL</span>
+    <span class="badge">API</span>
+  </div>
+  <div class="status" role="status">
+    <span class="indicator" aria-hidden="true"><span class="dot"></span></span>
+    <div>
+      <p class="label">Service status</p>
+      <h1>All systems operational</h1>
+    </div>
+  </div>
+</main>
+</body>
+</html>"#

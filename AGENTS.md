@@ -19,7 +19,7 @@
   4. 业务失败用 `ApiError { status, code, msg }`，由 `handle_api` 统一转成 JSON 错误信封；未知错误记录 stderr 并返回 500。
   5. `GET /{uniqueCode}` 先查 `Cache`，未命中再查 SQLite；有效则对 GET 记录点击（来源域名与访问者哈希，HEAD 不计）并返回 ASCII `Location` 的 302，否则返回极简 HTML 404。
   6. `GET /health` 不鉴权，对 SQLite 执行 `SELECT 1`；成功返回 200 JSON，失败记录 stderr 并返回 503 JSON。
-  7. `GET /admin`、`/admin/*`、`/docs` 在 `WEB_DIR/index.html` 存在时返回 `index.html`（`Cache-Control: no-store`）；`GET /assets/*` 返回带哈希静态资源（一年 `immutable`）；`GET /openapi.json` 返回 `WEB_DIR/openapi.json`；否则这些路径返回 404。
+  7. `GET /` 由后端直接返回极简 HTML 状态页（显示英文状态“All systems operational”，不依赖 `WEB_DIR`）；`GET /admin`、`/admin/*`、`/docs` 在 `WEB_DIR/index.html` 存在时返回 `index.html`（`Cache-Control: no-store`）；`GET /assets/*` 返回带哈希静态资源（一年 `immutable`）；`GET /openapi.json` 返回 `WEB_DIR/openapi.json`；否则这些路径返回 404。
   8. 静态文件使用 `http.serve_file` 与 `SymlinkPolicy.Forbid`：拒绝目录穿越与软链接逃逸；响应附加 CSP、`X-Content-Type-Options: nosniff` 与 `Referrer-Policy: no-referrer`。
 - 写操作：`create_link` 绑定参数插入并回读；`apply_patch` 参数化更新并清缓存，调用方回读最新记录；`delete_link` 软删除并清缓存。`shortUrl` 始终由当前 `DOMAIN` 与短码拼接，不存入数据库。
 - 列表流程：`query_filter` 构建带绑定参数的 `WHERE`，`page_links` 执行计数与分页查询。
@@ -31,17 +31,18 @@ Blood 包根目录即仓库根目录，内部子目录保持命名空间 `blood_
 
 - `app.blood`：入口、路由注册（`register_routes`）、请求分派、登录/登出、启动、SQLite 初始化与静态托管。
 - `auth/`：`.env` 配置加载、域名归一化与 `Secret-key` 比较（`auth.blood`）；内存会话与登录失败限流（`session.blood`）；配置测试（`auth_tests.blood`）。
+- `home/`：首页状态页 HTML/CSS（`home.blood`，`HOME_HTML` 常量，独立于前端构建与 `WEB_DIR`）。
 - `url/`：缓存与短链读写（`links.blood`）、列表筛选（`filters.blood`）、模型与校验（`model.blood`）、点击记录与统计（`stats.blood`）及对应测试。
-- `web/`：独立前端（Vite、React、TypeScript、Tailwind、shadcn/ui 风格组件、TanStack Query、React Router、Scalar、openapi-typescript、pnpm）。
+- `web/`：独立前端（Vite、React、TypeScript、Tailwind、shadcn/ui 风格组件、TanStack Query、React Router、react-markdown、openapi-typescript、pnpm）。
   - `web/public/openapi.json`：接口文档来源与类型生成输入；与后端路由的契约由 `blood test` 校验。
   - `web/src/types/api.ts`：由 `pnpm gen:api` 生成，不要手改。
   - 页面：`/admin/login`、`/admin`、`/docs`；令牌仅存 `sessionStorage`，收到 401 返回登录页；管理后台、登录页和文档页头部支持中英文切换（偏好存 `localStorage`）。
-  - `/docs` 通过 Vite 插件生成的本地 `/assets/scalar-<hash>.js` 动态加载 Scalar standalone，不进入 Vite 主构建图，不走 CDN；插件通过 `virtual:scalar-url` 暴露地址。
+  - `/docs` 读取 `/openapi.json`，使用现有 UI 组件与 react-markdown 本地渲染（含侧边导航、参数/请求体/响应/结构展示），不加载 Scalar、不走 CDN，UI 与文档内容支持中英文切换。
   - 页面路由与编辑、二维码、统计、导入、按时间删除弹窗按需加载；Lucide 图标使用单图标子路径导入。
 - 测试文件：与源文件同目录的 `*_tests.blood`，`blood build` 自动跳过，`blood test` 自动发现。
 - `.env.example`：配置模板；本地 `.env` 被忽略。
 - `.blood/`、`web/node_modules/`、`web/dist/`、`release/` 与构建产物已忽略。
-- `web/pnpm-workspace.yaml` 固定 `nodeLinker: hoisted` 并允许 `vue-demi` 构建脚本：Blood 加载器会遍历包目录，遇到 pnpm 隔离链接会报错。
+- `web/pnpm-workspace.yaml` 固定 `nodeLinker: hoisted`：Blood 加载器会遍历包目录，遇到 pnpm 隔离链接会报错。
 - `web/tsconfig.json` 不使用已弃用的 `baseUrl`、`esModuleInterop`、`allowSyntheticDefaultImports`；`@/*` 同时由 `paths` 与 Vite `resolve.alias` 提供。
 
 ## 开发命令
@@ -92,6 +93,7 @@ pnpm dev                                         # Vite 开发服务器，代理
 | `package.blood` | 包元数据（应用包名 `blood-short-url`）、入口 `blood_short_url.main`、依赖与能力授权 |
 | `package.lock` | 锁定 Blood 依赖版本与提交 |
 | `app.blood` | 路由、请求分派、登录/登出、静态托管、服务启动、SQLite 初始化与打开策略 |
+| `home/home.blood` | 后端直接返回的英文首页状态页 HTML/CSS |
 | `auth/auth.blood` | `.env` 配置加载、域名归一化、`Secret-key` 比较 |
 | `auth/session.blood` | 会话令牌存储、过期清理、数量上限与登录失败限流 |
 | `url/links.blood` | LRU 缓存、跳转解析、创建、更新、软删除 |
@@ -99,7 +101,7 @@ pnpm dev                                         # Vite 开发服务器，代理
 | `url/model.blood` | `ApiError`、JSON 助手、日期/长度/URL/短码校验、`Link` 映射 |
 | `url/stats.blood` | 点击记录、来源/访问者哈希、7/30 天统计聚合 |
 | `web/public/openapi.json` | OpenAPI 3.0.3 来源文档，覆盖全部路由与 `SecretKey`/`BearerAuth` |
-| `web/vite.config.ts` | `@` 别名、`/api` 代理、Scalar standalone 本地资源构建插件 |
+| `web/vite.config.ts` | `@` 别名、`/api` 代理 |
 | `web/src/types/api.ts` | 由 `openapi-typescript` 生成的 API 类型 |
 | `web/src/lib/i18n.tsx` | 中英文文案与语言切换 |
 | `web/src/lib/api.ts`、`web/src/lib/import-export.ts` | 前端 API 客户端、CSV/JSON 导入导出 |

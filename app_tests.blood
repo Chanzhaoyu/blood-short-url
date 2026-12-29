@@ -216,6 +216,12 @@ test "web directory serves SPA, assets, and openapi with security headers" {
         let state = std.sync.Mutex.new(Service { cfg, db: move db })
         provide { App.Live(move state), http.Exchange.FromApp } {
             let srv: http.TestServer = http.TestServer.new()?
+            let home = srv.get("/")
+            assert home.status == 200
+            assert home.body_text()?.contains("All systems operational")
+            assert home.header("Content-Security-Policy") is .Some(_)
+            assert home.header("X-Content-Type-Options") == .Some("nosniff")
+            assert home.header("Cache-Control") == .Some("no-store")
             for path in ["/admin", "/admin/login", "/docs"] {
                 let res = srv.get(path)
                 assert res.status == 200
@@ -253,6 +259,9 @@ test "missing WEB_DIR or index disables static routes" {
         let state = std.sync.Mutex.new(Service { cfg, db: move db })
         provide { App.Live(move state), http.Exchange.FromApp } {
             let srv: http.TestServer = http.TestServer.new()?
+            let home = srv.get("/")
+            assert home.status == 200
+            assert home.body_text()?.contains("All systems operational")
             for path in ["/admin", "/admin/login", "/docs", "/assets/app.js", "/openapi.json"] {
                 assert srv.get(path).status == 404
             }
@@ -274,6 +283,7 @@ test "missing WEB_DIR or index disables static routes" {
         let state = std.sync.Mutex.new(Service { cfg, db: move db })
         provide { App.Live(move state), http.Exchange.FromApp } {
             let srv: http.TestServer = http.TestServer.new()?
+            assert srv.get("/").status == 200
             assert srv.get("/admin").status == 404
             assert srv.get("/docs").status == 404
             assert srv.get("/assets/app.js").status == 404

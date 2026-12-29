@@ -113,6 +113,14 @@ fn with_static_headers(move response: http.Response) -> http.Response {
         .with_header("Referrer-Policy", "no-referrer")
 }
 
+
+fn html_home() -> http.Response {
+    let response = http.Response.text(200, HOME_HTML.clone())
+        .with_content_type("text/html; charset=utf-8")
+        .with_header("Cache-Control", "no-store")
+    with_static_headers(move response)
+}
+
 fn serve_web(cfg: Config, req: http.Request, raw_path: str, move cache_control: Option<str>) -> http.Response needs { std.sys.Fs } {
     if !web_index_available(cfg) { return with_static_headers(http.Response.text(404, "Not Found")) }
     let .Some(dir) = cfg.web_dir else { return with_static_headers(http.Response.text(404, "Not Found")) }
@@ -151,6 +159,10 @@ fn health(mut s: Service) -> http.Response needs { std.sys.Fs, std.sys.Stdio } {
 }
 
 fn handle_request(mut s: Service, mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let request_path = std.text.from_utf8_slice(req.path()) ?? ""
+    if request_path == "/" && (req.method() == .Get || req.method() == .Head) {
+        return html_home()
+    }
     let id = req.route_id
     if id == 13 { return auth_login(mut s, req) }
     if id == 14 { return auth_logout(mut s, req) }
@@ -178,7 +190,7 @@ fn handle_request(mut s: Service, mut req: http.Request) -> http.Response needs 
         }
         return html_not_found()
     }
-    let path = std.text.from_utf8_slice(req.path()) ?? ""
+    let path = request_path
     let api_path = path == "/api" || path.starts_with("/api/")
     if req.match_status == 405 {
         if api_path {

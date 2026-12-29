@@ -52,73 +52,69 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="flex min-h-screen flex-col">
-      <header className="border-b bg-card shadow-sm">
-        <div className="mx-auto flex max-w-[1280px] items-center justify-between px-4 py-3 sm:px-6">
-          <Brand />
-          <div className="flex items-center gap-2">
-            <LanguageToggle />
-            <ThemeToggle />
+    <main className="relative flex min-h-screen flex-col items-center justify-center px-4 py-20">
+      <div className="absolute right-4 top-4 flex items-center gap-2 sm:right-6 sm:top-6">
+        <LanguageToggle />
+        <ThemeToggle />
+      </div>
+      <div className="mb-6">
+        <Brand to="/admin/login" showBadge={false} />
+      </div>
+      <div className="w-full max-w-sm rounded-xl border bg-card p-8 shadow-sm">
+        <div className="mb-6 flex items-center gap-3">
+          <div className="flex size-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
+            <LockKeyhole className="size-5" />
+          </div>
+          <div>
+            <h1 className="text-xl font-semibold">{t("loginTitle")}</h1>
+            <p className="text-sm text-muted-foreground">
+              {t("loginSubtitle")}
+            </p>
           </div>
         </div>
-      </header>
-      <div className="flex flex-1 items-center justify-center px-4 py-10">
-        <div className="w-full max-w-sm rounded-xl border bg-card p-8 shadow-sm">
-          <div className="mb-6 flex items-center gap-3">
-            <div className="flex size-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <LockKeyhole className="size-5" />
-            </div>
-            <div>
-              <h1 className="text-xl font-semibold">{t("loginTitle")}</h1>
-              <p className="text-sm text-muted-foreground">
-                {t("loginSubtitle")}
-              </p>
-            </div>
-          </div>
 
-          <form className="grid gap-4" onSubmit={handleSubmit}>
-            <div className="grid gap-2">
-              <Label htmlFor="password">{t("loginPasswordLabel")}</Label>
-              <Input
-                id="password"
-                type="password"
-                autoComplete="current-password"
-                autoFocus
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                placeholder={t("loginPasswordPlaceholder")}
-              />
-            </div>
-            {error ? (
-              <p
-                role="alert"
-                className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-              >
-                {error}
-              </p>
-            ) : null}
-            <Button type="submit" disabled={pending}>
-              {pending ? <Loader2 className="animate-spin" /> : null}
-              {pending ? t("loggingIn") : t("loginButton")}
-            </Button>
-          </form>
-
-          <div className="mt-6 flex items-center justify-between text-sm text-muted-foreground">
-            <Link
-              className="underline-offset-4 hover:text-foreground hover:underline"
-              to="/docs"
-            >
-              {t("loginViewDocs")}
-            </Link>
-            <a
-              className="underline-offset-4 hover:text-foreground hover:underline"
-              href="/openapi.json"
-              target="_blank"
-              rel="noreferrer"
-            >
-              OpenAPI
-            </a>
+        <form className="grid gap-4" onSubmit={handleSubmit}>
+          <div className="grid gap-2">
+            <Label htmlFor="password">{t("loginPasswordLabel")}</Label>
+            <Input
+              id="password"
+              type="password"
+              autoComplete="current-password"
+              autoFocus
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              placeholder={t("loginPasswordPlaceholder")}
+            />
           </div>
+          {error ? (
+            <p
+              role="alert"
+              className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+            >
+              {error}
+            </p>
+          ) : null}
+          <Button type="submit" disabled={pending}>
+            {pending ? <Loader2 className="animate-spin" /> : null}
+            {pending ? t("loggingIn") : t("loginButton")}
+          </Button>
+        </form>
+
+        <div className="mt-6 flex items-center justify-between text-sm text-muted-foreground">
+          <Link
+            className="underline-offset-4 hover:text-foreground hover:underline"
+            to="/docs"
+          >
+            {t("loginViewDocs")}
+          </Link>
+          <a
+            className="underline-offset-4 hover:text-foreground hover:underline"
+            href="/openapi.json"
+            target="_blank"
+            rel="noreferrer"
+          >
+            OpenAPI
+          </a>
         </div>
       </div>
     </main>

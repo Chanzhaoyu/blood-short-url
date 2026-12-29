@@ -34,7 +34,7 @@ blood build --release blood_short_url.main -o release/short-url
 cd web && pnpm build
 ```
 
-`web/public/openapi.json` 是接口文档来源，需与后端路由保持一致；`blood test` 包含契约测试。前端资源全部本地打包，不使用 CDN；`/docs` 按需加载本地生成的 Scalar standalone 文件。
+`web/public/openapi.json` 是接口文档来源，需与后端路由保持一致；`blood test` 包含契约测试。前端资源全部本地打包，不使用 CDN；`/docs` 读取 `/openapi.json`，使用现有 UI 组件与 react-markdown 本地渲染，支持中英文切换。
 
 ## 配置
 
@@ -95,8 +95,9 @@ pm2 startup
 
 ## 文档
 
+- 首页：`/`，由后端直接返回极简状态页（显示英文状态“All systems operational”），不依赖 `WEB_DIR`。
 - 管理后台：`/admin`，使用 `ADMIN_PASSWORD` 登录；令牌保存在 `sessionStorage`，收到 401 返回登录页；支持分页、搜索、日期筛选、创建、编辑、启停、批量操作、导入导出、按时间删除、二维码与点击统计；支持中英文切换。
-- 接口文档：`/docs`（本地 Scalar 按需加载）与 `/openapi.json`。
+- 接口文档：`/docs`（本地组件渲染，支持中英文切换）与 `/openapi.json`。
 - 健康检查：`GET /health`，公开访问，SQLite 可用返回 200。
 - 管理 API：`/api/url/*`；登录接口：`/api/auth/login`、`/api/auth/logout`；公开跳转：`GET /{uniqueCode}`。
 - 点击统计：`GET /api/url/{uniqueCode}/stats?days=7|30` 返回总点击、独立访客近似值、每日点击、来源域名和最近点击。
@@ -108,6 +109,7 @@ pm2 startup
 ```text
 app.blood              # 路由、请求处理、启动、SQLite 初始化、静态托管
 auth/                  # 配置加载、Secret-key 校验、内存会话与限流
+home/                  # 后端直出的首页状态页
 url/                   # 缓存、短链存储、筛选分页、数据模型、点击统计
 web/                   # React 管理后台与文档前端
   public/openapi.json  # OpenAPI 来源
