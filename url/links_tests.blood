@@ -43,6 +43,13 @@ test "link lifecycle, cache invalidation and expiry through SQLite" {
         let pairs: Vec<(str,str)> = [("q","auto")]
         let listed = page_links(mut db, cfg, pairs)?
         assert listed.status == 200
+        let legacy = "https://例子.测试/旧 路径?q=值#段"
+        let _ = db.exec_params("INSERT INTO Urls(url,uniqueCode,remark,extendsStr,isEnabled,isDelete,expiredAt,createdAt,updatedAt) VALUES(?,?,?,?,?,0,NULL,0,0)", [
+            bsqlite.OwnedVal.text(legacy), bsqlite.OwnedVal.text("legacy"),
+            bsqlite.OwnedVal.text(""), bsqlite.OwnedVal.text(""), bsqlite.OwnedVal.bool(true)])?
+        let expected = "https://xn--fsqu00a.xn--0zwm56d/%E6%97%A7%20%E8%B7%AF%E5%BE%84?q=%E5%80%BC#%E6%AE%B5"
+        assert destination(mut db, mut cache, cfg, "legacy")? == .Some(expected.clone())
+        assert destination(mut db, mut cache, cfg, "legacy")? == .Some(expected)
     }
 }
 

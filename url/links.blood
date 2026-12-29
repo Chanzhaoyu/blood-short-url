@@ -25,7 +25,8 @@ fn destination(mut db: bsqlite.Database, mut cache: Cache, cfg: Config, code: st
     if cached(mut cache, code, at) is .Some(url) { return .Some(url) }
     let found = db.query_params("SELECT url,expiredAt FROM Urls WHERE uniqueCode=? AND isDelete=0 AND isEnabled=1", [bsqlite.OwnedVal.text(code)]) ?? { fail internal() }
     if found.rows.is_empty() { return .None }
-    let target = found.rows[0].vals[0].as_str() ?? { fail internal() }
+    let stored = found.rows[0].vals[0].as_str() ?? { fail internal() }
+    let target = normalize_url(stored) ?? { return .None }
     let until = if cfg.ttl > 0 && cfg.ttl < 9000000000000000 { at + cfg.ttl * 1000 } else { std.i64.MAX }
     if !found.rows[0].vals[1].is_null() {
         let expires = stored_ms(found.rows[0].vals[1])?

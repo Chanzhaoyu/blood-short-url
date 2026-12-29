@@ -56,7 +56,7 @@ cp .env.example .env
 - **Blood 语法**：局部变量默认可变，不写 `let mut`；模式匹配用 `if value is .Some(x)`，失败传播用 `?` / `??`；`needs { ... }` 必须写在 `fails { ... }` 前；闭包和 `defer` 注意所有权，线性资源用 `move` 消费。
 - **错误处理**：业务校验在 `model.blood` 中返回 `ApiError`，不要直接拼错误 JSON；使用 `invalid`、`bad_field`、`missing`、`internal`。JSON 成功响应用 `success` / `http_json`，失败响应用 `error`。响应状态通过 `http.Response.text(status, ...)` 设置。启动/初始化错误使用 `StartupError { msg }`，消息必须指明配置项、数据库路径或缺表，不包含密钥值。
 - **数据库**：只用 `bsqlite` 参数绑定（`?` + `bsqlite.OwnedVal`），禁止把外部输入拼进 SQL 字符串；SQL 片段只拼接代码内常量。时间列统一存毫秒整数（`INTEGER`），读取时只接受整数毫秒；插入/更新显式传时间，不依赖 SQLite 默认时钟。
-- **校验**：字符串长度按 UTF-16 单元 `units` 计算；URL 仅允许 HTTP(S)，≤8192；备注 ≤2000，扩展信息 ≤10000；自定义短码 3–32 位字母数字 `_` `-`，保留字与重复码拒绝；自动短码为 6 位 Base62 拒绝采样。
+- **校验**：字符串长度按 UTF-16 单元 `units` 计算；URL 仅允许 HTTP(S)，≤8192，`normalize_url` 用 `std.url.parse` 规范化为 ASCII（中文域名转 Punycode，路径/查询/片段 UTF-8 百分号编码，已有 `%XX` 保留），写库与跳转旧数据都经此处理；备注 ≤2000，扩展信息 ≤10000；自定义短码 3–32 位字母数字 `_` `-`，保留字与重复码拒绝；自动短码为 6 位 Base62 拒绝采样。
 - **缓存**：`Cache` 用 `std.OrderedMap` 实现 LRU，命中先移除再插入刷新顺序；失效按 `uniqueCode` 删除。写入路径必须清对应缓存。`CACHE_TTL` 单位为秒，`0` 不设默认 TTL；短链自身到期时间会限制缓存有效期。
 - **筛选与分页**：日期过滤左闭右开；`q` 使用 `instr(lower(...), lower(?))` 字面搜索，不拼 LIKE 通配符；`page` 为 1 基页码并优先于 0 基 `offset`，`limit` 限制 1–100；查询串编码非法返回 400 `INVALID_QUERY`。
 - **配置**：当前工作目录下必填的 `.env`（从 `.env.example` 复制）；键名大写（`DATABASE_URL`、`SECRET_KEY`、`DOMAIN`、`HOST`、`PORT`、`CACHE_TTL`、`CACHE_MAX_KEYS`、`NODE_ENV`），未设置的键使用代码默认值。`PORT` 范围 1–65535；数值配置项拒绝非法或溢出整数；`SECRET_KEY` 无默认值，任何环境都要求至少 16 位且拒绝弱值与占位值；`HOST` 必须是受支持的 IPv4 地址或 `localhost`；`DOMAIN` 归一化后必须是仅含协议、主机与可选端口的 origin。使用官方 `config` 包解析 dotenv；解析错误通过 `config.Error` 汇总且不回显敏感值。
@@ -93,11 +93,11 @@ cp .env.example .env
 ## 测试与质量保障
 
 - 测试为同命名空间 `*_tests.blood` 中的 Blood `test "..."`，由 `blood test` 自动发现并运行。
-- 当前 12 个测试：
+- 当前 13 个测试：
   - `app_tests.blood`：`GET /health` 在 SQLite 可用时返回 200 JSON；`init` 生产模式幂等建库并保留数据、随后可正常启动；启动诊断包含数据库路径与缺表提示；`init` 自动创建缺失父目录。
   - `auth/auth_tests.blood`：密钥比较、弱密钥/占位值判定、域名归一化；`.env` 解析与默认值回退；非法数字、缺失 `DATABASE_URL`、不支持的 `SECRET_KEY`/`HOST`、带路径 `DOMAIN` 与 `PORT=0` 的校验；配置错误消息包含失败键且不包含值。
   - `url/filters_tests.blood`：日期范围校验、字面搜索 SQL 结构与绑定参数数量、超大 `limit` 收敛、0 基 `offset` 边界。
-  - `url/links_tests.blood`：LRU 刷新顺序与 TTL 到期边界；SQLite 创建、重复短码、启停、过期、软删除、缓存失效、自动短码与列表查询。
-  - `url/model_tests.blood`：ISO 时间边界、非法日期、UTF-16 长度、URL 控制字符拒绝、文本日期读取拒绝、保留短码 `health` 拒绝。
+  - `url/links_tests.blood`：LRU 刷新顺序与 TTL 到期边界；SQLite 创建、重复短码、启停、过期、软删除、缓存失效、自动短码与列表查询；旧数据 Unicode URL 跳转规范化。
+  - `url/model_tests.blood`：ISO 时间边界、非法日期、UTF-16 长度、URL 控制字符拒绝、Unicode URL 规范化与 Punycode、现有 `%XX` 保留、文本日期读取拒绝、保留短码 `health` 拒绝。
 - 需要 SQLite 的测试使用 `std.sys.MemFs` 或临时目录。
 - 改动 HTTP 路由、SQL 写入或配置校验时，补充针对性测试。

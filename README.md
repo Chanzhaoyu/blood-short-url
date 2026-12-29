@@ -144,7 +144,7 @@ curl -X POST http://127.0.0.1:9031/api/url/shorten \
 
 字段：
 
-- `url`：必填，仅接受 `http` / `https`，trim 后最多 8192 个 UTF-16 单元。
+- `url`：必填，仅接受 `http` / `https`，trim 后最多 8192 个 UTF-16 单元；写库前规范化为 ASCII URL，路径、查询和片段做 UTF-8 百分号编码，已有 `%XX` 不重复编码，中文域名转换为 Punycode（`xn--`）。
 - `uniqueCode`：可选，留空自动生成 6 位 Base62 短码；自定义码为 3–32 位字母、数字、`_` 或 `-`，不能是保留字或已占用的码。
 - `remark`：可选，最多 2000；`extendsStr`：可选，最多 10000。
 - `isEnabled`：可选布尔，默认 `true`。
@@ -173,6 +173,7 @@ curl -X POST http://127.0.0.1:9031/api/url/shorten \
 ## 行为说明
 
 - **跳转判定**：未删除、已启用且未到期（`expiredAt` 为空或严格大于当前时间）才跳转。
+- **跳转地址**：`Location` 始终是 ASCII 规范化 URL；数据库中的旧数据在跳转时也会进行 Punycode 与百分号编码规范化。
 - **短链域名**：`shortUrl` 与按域名搜索均使用当前 `DOMAIN`。
 - **缓存**：LRU 命中会刷新最近使用顺序但不延长到期时间；缓存有效期同时受 `CACHE_TTL` 和短链到期时间限制。
 - **并发模型**：服务由单线程事件循环处理；`App.Live` 通过 `Mutex<Service>` 访问 SQLite 与缓存，无跨线程竞争。

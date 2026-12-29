@@ -14,3 +14,14 @@ test "HTTP dates retain calendar boundaries and UTF16 limits" {
     let health_code = std.json.Value.parse("{\"uniqueCode\":\"health\"}")?
     assert (try custom_code(health_code)).is_err()
 }
+
+test "URLs are canonicalized to ASCII with punycode and existing escapes preserved" {
+    let unicode = std.json.Value.parse("{\"url\":\"https://例子.测试/中文 路径?q=中文&x=%E4%B8%AD#片段\"}")?
+    let canonical = target_url(unicode)?
+    assert canonical == "https://xn--fsqu00a.xn--0zwm56d/%E4%B8%AD%E6%96%87%20%E8%B7%AF%E5%BE%84?q=%E4%B8%AD%E6%96%87&x=%E4%B8%AD#%E7%89%87%E6%AE%B5"
+    let escaped = std.json.Value.parse("{\"url\":\"https://example.com/100%25ok?q=%2F%2f\"}")?
+    assert target_url(escaped)? == "https://example.com/100%25ok?q=%2F%2f"
+    assert normalize_url("https://example.com/中文") == .Some("https://example.com/%E4%B8%AD%E6%96%87")
+    assert normalize_url("https://example.com/a\tb").is_none()
+    assert normalize_url("ftp://example.com/中文").is_none()
+}

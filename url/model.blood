@@ -74,18 +74,22 @@ fn optional_date(obj: std.json.Value, field: str) -> Option<i64> fails { ApiErro
     if s.is_empty() { return .None }
     .Some(timestamp(s, field)?)
 }
+fn normalize_url(raw: str) -> Option<str> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || units(trimmed) > 8192 { return .None }
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b < 32 || b == 127 { return .None }
+    }
+    let parsed = std.url.parse(trimmed) ?? { return .None }
+    if parsed.scheme != "http" && parsed.scheme != "https" { return .None }
+    if parsed.host.is_empty() { return .None }
+    .Some(parsed.text.clone())
+}
 fn target_url(obj: std.json.Value) -> str fails { ApiError } {
     let failure = invalid("INVALID_URL", "Invalid URL")
     let url = (obj.get_view("url") ?? { fail failure }).as_str() ?? { fail failure }
-    let trimmed = url.trim()
-    if units(trimmed) > 8192 { fail failure }
-    for i in 0..trimmed.len() {
-        let b = trimmed.byte(i)
-        if b < 32 || b == 127 { fail failure }
-    }
-    let parsed = std.url.parse(trimmed) ?? { fail failure }
-    if parsed.scheme != "http" && parsed.scheme != "https" { fail failure }
-    trimmed
+    normalize_url(url) ?? { fail failure }
 }
 fn reserved(code: str) -> bool {
     match std.text.ascii_lower_str(code) {
