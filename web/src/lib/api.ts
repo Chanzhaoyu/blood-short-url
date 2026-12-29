@@ -7,6 +7,8 @@ export type SuccessList = components["schemas"]["SuccessList"]
 export type SuccessLink = components["schemas"]["SuccessLink"]
 export type SuccessLogin = components["schemas"]["SuccessLogin"]
 export type SuccessNull = components["schemas"]["SuccessNull"]
+export type LinkStats = components["schemas"]["LinkStats"]
+export type SuccessStats = components["schemas"]["SuccessStats"]
 export type CreateLinkRequest = components["schemas"]["CreateLinkRequest"]
 export type UpdateLinkRequest = components["schemas"]["UpdateLinkRequest"]
 
@@ -91,6 +93,10 @@ export interface PageQuery {
   page: number
   limit: number
   q?: string
+  createdAtFrom?: string
+  createdAtUntil?: string
+  expiredAtFrom?: string
+  expiredAtUntil?: string
 }
 
 export async function listLinks(query: PageQuery): Promise<SuccessList> {
@@ -101,6 +107,17 @@ export async function listLinks(query: PageQuery): Promise<SuccessList> {
   const q = query.q?.trim()
   if (q) {
     params.set("q", q)
+  }
+  for (const key of [
+    "createdAtFrom",
+    "createdAtUntil",
+    "expiredAtFrom",
+    "expiredAtUntil",
+  ] as const) {
+    const value = query[key]?.trim()
+    if (value) {
+      params.set(key, value)
+    }
   }
   return request<SuccessList>(`/api/url/page?${params.toString()}`)
 }
@@ -131,5 +148,14 @@ export async function deleteLink(uniqueCode: string): Promise<SuccessNull> {
   return request<SuccessNull>(
     `/api/url/${encodeURIComponent(uniqueCode)}`,
     { method: "DELETE" },
+  )
+}
+
+export async function getLinkStats(
+  uniqueCode: string,
+  days: 7 | 30,
+): Promise<SuccessStats> {
+  return request<SuccessStats>(
+    `/api/url/${encodeURIComponent(uniqueCode)}/stats?days=${days}`,
   )
 }

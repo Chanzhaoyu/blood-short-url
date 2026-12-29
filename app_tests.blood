@@ -330,11 +330,11 @@ test "openapi contract matches routes and response schemas" {
         let builder = http.RouterBuilder.new()
         register_routes(mut builder)?
         let router = builder.compile()?
-        assert http.Router.len(router) == 16
+        assert http.Router.len(router) == 17
         let text = std.sys.Fs.read_text("web/public/openapi.json")?
         let parsed = std.json.Value.parse(text)?
         let paths = parsed.get("paths")?
-        assert paths.len() == 13
+        assert paths.len() == 14
         let components = parsed.get("components")?
         let schemes = components.get("securitySchemes")?
         assert schemes.get_view("SecretKey").is_some()
@@ -361,9 +361,14 @@ test "openapi contract matches routes and response schemas" {
         for field in ["data", "status", "code", "msg"] {
             assert error_props.get_view(field).is_some()
         }
+        let stats = schemas.get("LinkStats")?
+        let stats_props = stats.get("properties")?
+        for field in ["days", "total", "uniqueVisitors", "daily", "sources", "recent"] {
+            assert stats_props.get_view(field).is_some()
+        }
 
         let doc_paths: Vec<str> = []
-        for id in 1..=16 {
+        for id in 1..=17 {
             let .Some(pattern_view) = router.route_pattern(id.to_u32()) else {
                 assert false
                 continue
@@ -395,6 +400,98 @@ test "openapi contract matches routes and response schemas" {
             }
             assert documented == allowed
         }
-        assert doc_paths.len() == 13
+        assert doc_paths.len() == 14
+    }
+}
+
+test "redirects record clicks and stats API returns aggregates" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        let cfg = Config {
+            database_url: "file:/stats.db", domain: "https://s.test", host: "127.0.0.1",
+            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: false,
+            admin_password: .None, web_dir: .None,
+        }
+        let create_body = std.json.Value.parse("{\"url\":\"https://example.com/stats\",\"uniqueCode\":\"stats1\"}")?
+        let db = bsqlite.Database.open_rw("/stats.db")?
+        let init = try db_init(mut db, cfg, "/stats.db", false)
+        if init is .Err(e) {
+            bsqlite.Database.close(move db)
+            fail e
+        }
+        let secret_for_test = cfg.secret.clone()
+        let created = match try create_link(mut db, cfg, create_body) {
+            .Ok(link) => link,
+            .Err(e) => {
+                bsqlite.Database.close(move db)
+                fail e
+            },
+        }
+        assert created.uniqueCode == "stats1"
+        let state = std.sync.Mutex.new(Service { cfg, db: move db })
+        provide { App.Live(move state), http.Exchange.FromApp } {
+            let srv: http.TestServer = http.TestServer.new()?
+            let first = srv.call(http.TestReq.get("/stats1").header("Referer", "https://ref.example/page").header("X-Forwarded-For", "1.2.3.4").header("User-Agent", "UA-A").header("Accept-Language", "en"))
+            assert first.status == 302
+            let second = srv.call(http.TestReq.get("/stats1").header("Referer", "https://ref.example/other").header("X-Forwarded-For", "1.2.3.4").header("User-Agent", "UA-A").header("Accept-Language", "en"))
+            assert second.status == 302
+            let third = srv.call(http.TestReq.get("/stats1").header("X-Forwarded-For", "5.6.7.8").header("User-Agent", "UA-B"))
+            assert third.status == 302
+            let missing = srv.get("/stats1/missing")
+            assert missing.status == 404
+
+            let unauthorized = srv.get("/api/url/stats1/stats")
+            assert unauthorized.status == 401
+            let invalid_days = srv.call(http.TestReq.get("/api/url/stats1/stats?days=14").header("Secret-key", secret_for_test))
+            assert invalid_days.status == 400
+            let missing_stats = srv.call(http.TestReq.get("/api/url/nope/stats").header("Secret-key", secret_for_test))
+            assert missing_stats.status == 404
+
+            let response = srv.call(http.TestReq.get("/api/url/stats1/stats?days=7").header("Secret-key", secret_for_test))
+            assert response.status == 200
+            let parsed = std.json.Value.parse(response.body_text()?)?
+            let data = parsed.get("data")?
+            assert data.get("days")?.as_i64() == .Some(7)
+            assert data.get("total")?.as_i64() == .Some(3)
+            assert data.get("uniqueVisitors")?.as_i64() == .Some(2)
+            let daily = data.get("daily")?
+            assert daily.len() == 7
+            assert daily.at(6)?.get("clicks")?.as_i64() == .Some(3)
+            let sources = data.get("sources")?
+            assert sources.len() == 1
+            assert sources.at(0)?.get("source")?.as_str() == .Some("ref.example")
+            assert sources.at(0)?.get("clicks")?.as_i64() == .Some(2)
+            let recent = data.get("recent")?
+            assert recent.len() == 3
+            let first_clicked = recent.at(0)?
+            let stamp_value = first_clicked.get("clickedAt")?
+            let stamp = stamp_value.as_str() ?? ""
+            assert stamp.ends_with("Z")
+        }
+    }
+}
+
+test "init creates missing Clicks table without losing links" {
+    provide { std.sys.MemFs } {
+        let cfg = Config {
+            database_url: "file:/clicks-schema.db", domain: "https://s.test", host: "127.0.0.1",
+            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: true,
+            admin_password: .None, web_dir: .None,
+        }
+        assert init_database(cfg)? == "/clicks-schema.db"
+        let db = bsqlite.Database.open_rw("/clicks-schema.db")?
+        let dropped = try db.exec("DROP TABLE Clicks")
+        bsqlite.Database.close(move db)
+        if dropped is .Err(e) { fail e }
+        let reopened = try open_database(cfg)
+        match reopened {
+            .Ok(db2) => {
+                bsqlite.Database.close(move db2)
+                assert false
+            },
+            .Err(e) => assert e.msg.contains("Clicks") && e.msg.contains("init"),
+        }
+        assert init_database(cfg)? == "/clicks-schema.db"
+        let db3 = open_database(cfg)?
+        bsqlite.Database.close(move db3)
     }
 }

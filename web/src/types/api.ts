@@ -434,6 +434,51 @@ export interface paths {
         };
         trace?: never;
     };
+    "/api/url/{uniqueCode}/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get click statistics for a short link */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Number of UTC days to include (7 or 30) */
+                    days?: 7 | 30;
+                };
+                header?: never;
+                path: {
+                    /** @description Short code; reserved words such as admin, api, assets, docs, health, and openapi.json are rejected. */
+                    uniqueCode: components["parameters"]["UniqueCode"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Click statistics */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SuccessStats"];
+                    };
+                };
+                400: components["responses"]["BadRequest"];
+                401: components["responses"]["Unauthorized"];
+                404: components["responses"]["NotFound"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/{uniqueCode}": {
         parameters: {
             query?: never;
@@ -795,6 +840,38 @@ export interface components {
             status: "fail";
             /** @enum {string} */
             code: "DATABASE_UNAVAILABLE";
+        };
+        DailyStat: {
+            /** Format: date */
+            date: string;
+            /** Format: int64 */
+            clicks: number;
+        };
+        SourceStat: {
+            source: string;
+            /** Format: int64 */
+            clicks: number;
+        };
+        RecentClick: {
+            /** Format: date-time */
+            clickedAt: string;
+            source: string;
+        };
+        LinkStats: {
+            days: number;
+            /** Format: int64 */
+            total: number;
+            /** Format: int64 */
+            uniqueVisitors: number;
+            daily: components["schemas"]["DailyStat"][];
+            sources: components["schemas"]["SourceStat"][];
+            recent: components["schemas"]["RecentClick"][];
+        };
+        SuccessStats: {
+            data: components["schemas"]["LinkStats"];
+            msg: string;
+            /** @enum {string} */
+            status: "Success";
         };
     };
     responses: {

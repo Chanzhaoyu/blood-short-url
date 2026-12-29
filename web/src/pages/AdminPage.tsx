@@ -1,22 +1,37 @@
-import { useEffect, useState, type FormEvent } from "react"
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate } from "react-router-dom"
-import {
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  Copy,
-  ExternalLink,
-  Loader2,
-  LogOut,
-  Pencil,
-  Plus,
-  Power,
-  Search,
-  Trash2,
-  X,
-} from "lucide-react"
+import BarChart3 from "lucide-react/icons/bar-chart-3"
+import BookOpen from "lucide-react/icons/book-open"
+import CalendarX from "lucide-react/icons/calendar-x"
+import Check from "lucide-react/icons/check"
+import ChevronDown from "lucide-react/icons/chevron-down"
+import ChevronLeft from "lucide-react/icons/chevron-left"
+import ChevronRight from "lucide-react/icons/chevron-right"
+import Copy from "lucide-react/icons/copy"
+import Download from "lucide-react/icons/download"
+import Loader2 from "lucide-react/icons/loader-2"
+import LogOut from "lucide-react/icons/log-out"
+import Pencil from "lucide-react/icons/pencil"
+import Plus from "lucide-react/icons/plus"
+import QrCode from "lucide-react/icons/qr-code"
+import RotateCcw from "lucide-react/icons/rotate-ccw"
+import Search from "lucide-react/icons/search"
+import Trash2 from "lucide-react/icons/trash-2"
+import Upload from "lucide-react/icons/upload"
+import X from "lucide-react/icons/x"
 
+import { Brand } from "@/components/brand"
+import { LanguageToggle } from "@/components/language-toggle"
+import { ThemeToggle } from "@/components/theme-toggle"
+import { DateFilterPopover } from "@/components/admin/DateFilterPopover"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -27,10 +42,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
-import { Textarea } from "@/components/ui/textarea"
 import {
-  ApiError,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover"
+import { Switch } from "@/components/ui/switch"
+import {
   createLink,
   deleteLink,
   listLinks,
@@ -41,244 +59,142 @@ import {
   type UpdateLinkRequest,
 } from "@/lib/api"
 import { clearToken } from "@/lib/auth"
+import type {
+  EditorState,
+  LinkFilters,
+  LinkFormValues,
+} from "@/lib/admin-types"
+import {
+  formatDateTime,
+  localDateEndExclusiveIso,
+  localDateStartIso,
+} from "@/lib/format"
+import { errorMessage } from "@/lib/errors"
+import { useI18n } from "@/lib/i18n"
+import { exportLinks } from "@/lib/import-export"
+import { cn } from "@/lib/utils"
 
-const PAGE_SIZE = 20
+const PAGE_SIZE = 10
 
-interface LinkFormState {
-  url: string
-  uniqueCode: string
-  remark: string
-  extendsStr: string
-  isEnabled: boolean
-  expiredAt: string
+const LinkEditorDialog = lazy(() =>
+  import("@/components/admin/LinkEditorDialog").then((module) => ({
+    default: module.LinkEditorDialog,
+  })),
+)
+const QrDialog = lazy(() =>
+  import("@/components/admin/QrDialog").then((module) => ({
+    default: module.QrDialog,
+  })),
+)
+const StatsDialog = lazy(() =>
+  import("@/components/admin/StatsDialog").then((module) => ({
+    default: module.StatsDialog,
+  })),
+)
+const ImportDialog = lazy(() =>
+  import("@/components/admin/ImportDialog").then((module) => ({
+    default: module.ImportDialog,
+  })),
+)
+const DeleteByTimeDialog = lazy(() =>
+  import("@/components/admin/DeleteByTimeDialog").then((module) => ({
+    default: module.DeleteByTimeDialog,
+  })),
+)
+
+interface ActionMessage {
+  kind: "success" | "error"
+  text: string
 }
 
-type EditorState =
-  | { mode: "create" }
-  | { mode: "edit"; link: ShortLink }
-  | null
-
-function emptyForm(): LinkFormState {
-  return {
-    url: "",
-    uniqueCode: "",
-    remark: "",
-    extendsStr: "",
-    isEnabled: true,
-    expiredAt: "",
+async function runSequential<T>(
+  items: T[],
+  action: (item: T) => Promise<unknown>,
+): Promise<number> {
+  let done = 0
+  for (const item of items) {
+    await action(item)
+    done++
   }
+  return done
 }
 
-function formFromLink(link: ShortLink): LinkFormState {
-  return {
-    url: link.url,
-    uniqueCode: link.uniqueCode,
-    remark: link.remark,
-    extendsStr: link.extendsStr,
-    isEnabled: link.isEnabled,
-    expiredAt: link.expiredAt ?? "",
-  }
-}
-
-function formatTime(value: string | null | undefined): string {
-  if (!value) return "-"
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString("zh-CN", { hour12: false })
-}
-
-function errorMessage(error: unknown): string {
-  if (error instanceof ApiError) return error.message
-  if (error instanceof Error) return error.message
-  return "操作失败"
-}
-
-interface EditorDialogProps {
-  editor: EditorState
-  pending: boolean
-  error: string | null
-  onClose: () => void
-  onSubmit: (form: LinkFormState) => void
-}
-
-function LinkEditorDialog({
-  editor,
-  pending,
-  error,
-  onClose,
-  onSubmit,
-}: EditorDialogProps) {
-  const [form, setForm] = useState<LinkFormState>(emptyForm)
-  const [localError, setLocalError] = useState<string | null>(null)
-
+function SelectAllCheckbox({
+  checked,
+  indeterminate,
+  onChange,
+}: {
+  checked: boolean
+  indeterminate: boolean
+  onChange: (checked: boolean) => void
+}) {
+  const { t } = useI18n()
+  const ref = useRef<HTMLInputElement>(null)
   useEffect(() => {
-    if (!editor) return
-    setForm(editor.mode === "edit" ? formFromLink(editor.link) : emptyForm())
-    setLocalError(null)
-  }, [editor])
-
-  const isEdit = editor?.mode === "edit"
-
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!form.url.trim()) {
-      setLocalError("目标 URL 不能为空")
-      return
-    }
-    setLocalError(null)
-    onSubmit(form)
-  }
-
+    if (ref.current) ref.current.indeterminate = indeterminate
+  }, [indeterminate])
   return (
-    <Dialog open={editor !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{isEdit ? "编辑短链" : "新建短链"}</DialogTitle>
-          <DialogDescription>
-            {isEdit
-              ? `修改短码 ${editor?.mode === "edit" ? editor.link.uniqueCode : ""} 的信息`
-              : "填写目标地址，短码留空会自动生成 6 位短码"}
-          </DialogDescription>
-        </DialogHeader>
-        <form className="grid gap-4" onSubmit={handleSubmit}>
-          <div className="grid gap-2">
-            <Label htmlFor="link-url">目标 URL</Label>
-            <Input
-              id="link-url"
-              value={form.url}
-              onChange={(event) =>
-                setForm((current) => ({ ...current, url: event.target.value }))
-              }
-              placeholder="https://example.com/path"
-              required
-            />
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="link-code">自定义短码</Label>
-            <Input
-              id="link-code"
-              value={form.uniqueCode}
-              disabled={isEdit}
-              onChange={(event) =>
-                setForm((current) => ({
-                  ...current,
-                  uniqueCode: event.target.value,
-                }))
-              }
-              placeholder="留空自动生成"
-            />
-            {isEdit ? (
-              <p className="text-xs text-muted-foreground">短码创建后不可修改</p>
-            ) : null}
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="link-remark">备注</Label>
-            <Input
-              id="link-remark"
-              value={form.remark}
-              onChange={(event) =>
-                setForm((current) => ({
-                  ...current,
-                  remark: event.target.value,
-                }))
-              }
-              placeholder="可选，最多 2000 字"
-            />
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="link-extends">扩展信息</Label>
-            <Textarea
-              id="link-extends"
-              value={form.extendsStr}
-              onChange={(event) =>
-                setForm((current) => ({
-                  ...current,
-                  extendsStr: event.target.value,
-                }))
-              }
-              placeholder="可选，最多 10000 字"
-            />
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="link-expires">到期时间</Label>
-            <Input
-              id="link-expires"
-              value={form.expiredAt}
-              onChange={(event) =>
-                setForm((current) => ({
-                  ...current,
-                  expiredAt: event.target.value,
-                }))
-              }
-              placeholder="ISO 时间或日期，留空永久有效"
-            />
-          </div>
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              className="size-4 accent-primary"
-              checked={form.isEnabled}
-              onChange={(event) =>
-                setForm((current) => ({
-                  ...current,
-                  isEnabled: event.target.checked,
-                }))
-              }
-            />
-            启用跳转
-          </label>
-          {localError || error ? (
-            <p
-              role="alert"
-              className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-            >
-              {localError ?? error}
-            </p>
-          ) : null}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={onClose}
-              disabled={pending}
-            >
-              取消
-            </Button>
-            <Button type="submit" disabled={pending}>
-              {pending ? <Loader2 className="animate-spin" /> : null}
-              {isEdit ? "保存" : "创建"}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+    <input
+      ref={ref}
+      type="checkbox"
+      aria-label={t("selectAllPage")}
+      className="size-4 accent-primary"
+      checked={checked}
+      onChange={(event) => onChange(event.target.checked)}
+    />
   )
 }
 
 export default function AdminPage() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const { t } = useI18n()
 
   const [page, setPage] = useState(1)
   const [searchInput, setSearchInput] = useState("")
-  const [q, setQ] = useState("")
+  const [createdFrom, setCreatedFrom] = useState("")
+  const [createdUntil, setCreatedUntil] = useState("")
+  const [expiredFrom, setExpiredFrom] = useState("")
+  const [expiredUntil, setExpiredUntil] = useState("")
+  const [appliedFilters, setAppliedFilters] = useState<LinkFilters>({})
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+
   const [editor, setEditor] = useState<EditorState>(null)
-  const [deleteTarget, setDeleteTarget] = useState<ShortLink | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<{
+    codes: string[]
+    label: string
+    isBatch: boolean
+  } | null>(null)
+  const [qrLink, setQrLink] = useState<ShortLink | null>(null)
+  const [statsLink, setStatsLink] = useState<ShortLink | null>(null)
+  const [importOpen, setImportOpen] = useState(false)
+  const [deleteByTimeOpen, setDeleteByTimeOpen] = useState(false)
+  const [exportOpen, setExportOpen] = useState(false)
+  const [exporting, setExporting] = useState<"csv" | "json" | null>(null)
   const [copiedCode, setCopiedCode] = useState<string | null>(null)
-  const [actionError, setActionError] = useState<string | null>(null)
+  const [message, setMessage] = useState<ActionMessage | null>(null)
 
   const listQuery = useQuery({
-    queryKey: ["links", page, q],
-    queryFn: () => listLinks({ page, limit: PAGE_SIZE, q }),
+    queryKey: ["links", page, appliedFilters],
+    queryFn: () =>
+      listLinks({
+        page,
+        limit: PAGE_SIZE,
+        ...appliedFilters,
+      }),
     retry: false,
   })
+
+  const invalidate = () =>
+    queryClient.invalidateQueries({ queryKey: ["links"] })
 
   const createMutation = useMutation({
     mutationFn: createLink,
     onSuccess: () => {
       setEditor(null)
       setPage(1)
-      queryClient.invalidateQueries({ queryKey: ["links"] })
+      setMessage({ kind: "success", text: t("createSuccess") })
+      void invalidate()
     },
   })
 
@@ -292,28 +208,65 @@ export default function AdminPage() {
     }) => updateLink(uniqueCode, payload),
     onSuccess: () => {
       setEditor(null)
-      queryClient.invalidateQueries({ queryKey: ["links"] })
+      setMessage({ kind: "success", text: t("updateSuccess") })
+      void invalidate()
     },
   })
 
   const toggleMutation = useMutation({
-    mutationFn: ({ link }: { link: ShortLink }) =>
-      updateLink(link.uniqueCode, { isEnabled: !link.isEnabled }),
-    onSuccess: () => {
-      setActionError(null)
-      queryClient.invalidateQueries({ queryKey: ["links"] })
+    mutationFn: ({ link, enabled }: { link: ShortLink; enabled: boolean }) =>
+      updateLink(link.uniqueCode, { isEnabled: enabled }),
+    onSuccess: (_data, variables) => {
+      setMessage({
+        kind: "success",
+        text: variables.enabled
+          ? t("enabledMessage", { code: variables.link.uniqueCode })
+          : t("disabledMessage", { code: variables.link.uniqueCode }),
+      })
+      void invalidate()
     },
-    onError: (error) => setActionError(errorMessage(error)),
+    onError: (error) => setMessage({ kind: "error", text: errorMessage(error, t) }),
+  })
+
+  const bulkStatusMutation = useMutation({
+    mutationFn: ({ codes, enabled }: { codes: string[]; enabled: boolean }) =>
+      runSequential(codes, (code) =>
+        updateLink(code, { isEnabled: enabled }),
+      ),
+    onSuccess: (count, variables) => {
+      setSelected(new Set())
+      setMessage({
+        kind: "success",
+        text: variables.enabled
+          ? t("bulkEnabledMessage", { count })
+          : t("bulkDisabledMessage", { count }),
+      })
+      void invalidate()
+    },
+    onError: (error) => setMessage({ kind: "error", text: errorMessage(error, t) }),
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (uniqueCode: string) => deleteLink(uniqueCode),
-    onSuccess: () => {
+    mutationFn: (codes: string[]) =>
+      runSequential(codes, (code) => deleteLink(code)),
+    onSuccess: (count, codes) => {
       setDeleteTarget(null)
-      setActionError(null)
-      queryClient.invalidateQueries({ queryKey: ["links"] })
+      setSelected((current) => {
+        const next = new Set(current)
+        for (const code of codes) next.delete(code)
+        return next
+      })
+      setMessage({
+        kind: "success",
+        text: t("deletedMessage", { count }),
+      })
+      void invalidate()
     },
-    onError: (error) => setActionError(errorMessage(error)),
+    onError: (error) => {
+      setDeleteTarget(null)
+      setMessage({ kind: "error", text: errorMessage(error, t) })
+      void invalidate()
+    },
   })
 
   const logoutMutation = useMutation({
@@ -335,15 +288,65 @@ export default function AdminPage() {
     }
   }, [listQuery.data, page, totalPages])
 
+  useEffect(() => {
+    setSelected(new Set())
+  }, [page, appliedFilters])
+
+  function buildFilters(
+    cFrom = createdFrom,
+    cUntil = createdUntil,
+    eFrom = expiredFrom,
+    eUntil = expiredUntil,
+  ): LinkFilters {
+    const next: LinkFilters = {}
+    const q = searchInput.trim()
+    if (q) next.q = q
+    if (cFrom) next.createdAtFrom = localDateStartIso(cFrom) ?? undefined
+    if (cUntil) next.createdAtUntil = localDateEndExclusiveIso(cUntil) ?? undefined
+    if (eFrom) next.expiredAtFrom = localDateStartIso(eFrom) ?? undefined
+    if (eUntil) next.expiredAtUntil = localDateEndExclusiveIso(eUntil) ?? undefined
+    return next
+  }
+
+  function applyFilters() {
+    setAppliedFilters(buildFilters())
+    setPage(1)
+  }
+
+  function applyDateRange(
+    kind: "created" | "expired",
+    from: string,
+    until: string,
+  ) {
+    if (kind === "created") {
+      setCreatedFrom(from)
+      setCreatedUntil(until)
+      setAppliedFilters(buildFilters(from, until, expiredFrom, expiredUntil))
+    } else {
+      setExpiredFrom(from)
+      setExpiredUntil(until)
+      setAppliedFilters(buildFilters(createdFrom, createdUntil, from, until))
+    }
+    setPage(1)
+  }
+
+  function resetFilters() {
+    setSearchInput("")
+    setCreatedFrom("")
+    setCreatedUntil("")
+    setExpiredFrom("")
+    setExpiredUntil("")
+    setAppliedFilters({})
+    setPage(1)
+  }
+
   function openCreate() {
     createMutation.reset()
-    setActionError(null)
     setEditor({ mode: "create" })
   }
 
   function openEdit(link: ShortLink) {
     updateMutation.reset()
-    setActionError(null)
     setEditor({ mode: "edit", link })
   }
 
@@ -352,33 +355,34 @@ export default function AdminPage() {
     setEditor(null)
   }
 
-  function submitForm(form: LinkFormState) {
-    const expiredAt = form.expiredAt.trim() ? form.expiredAt.trim() : null
+  function submitEditor(values: LinkFormValues) {
     if (editor?.mode === "edit") {
       updateMutation.mutate({
         uniqueCode: editor.link.uniqueCode,
         payload: {
-          url: form.url.trim(),
-          remark: form.remark,
-          extendsStr: form.extendsStr,
-          isEnabled: form.isEnabled,
-          expiredAt,
+          url: values.url,
+          remark: values.remark,
+          extendsStr: values.extendsStr,
+          isEnabled: values.isEnabled,
+          expiredAt: values.expiredAt,
         },
       })
       return
     }
     const payload: CreateLinkRequest = {
-      url: form.url.trim(),
-      remark: form.remark,
-      extendsStr: form.extendsStr,
-      isEnabled: form.isEnabled,
-      expiredAt,
+      url: values.url,
+      remark: values.remark,
+      extendsStr: values.extendsStr,
+      isEnabled: values.isEnabled,
+      expiredAt: values.expiredAt,
     }
-    const code = form.uniqueCode.trim()
-    if (code) {
-      payload.uniqueCode = code
-    }
+    if (values.uniqueCode) payload.uniqueCode = values.uniqueCode
     createMutation.mutate(payload)
+  }
+
+  function openDelete(codes: string[], label: string) {
+    setMessage(null)
+    setDeleteTarget({ codes, label, isBatch: codes.length > 1 })
   }
 
   async function copyShortUrl(link: ShortLink) {
@@ -391,260 +395,459 @@ export default function AdminPage() {
         )
       }, 1500)
     } catch {
-      setActionError("复制失败，请手动复制短链")
+      setMessage({ kind: "error", text: t("copyFailed") })
     }
   }
+
+  async function handleExport(format: "csv" | "json") {
+    if (exporting) return
+    setExportOpen(false)
+    setExporting(format)
+    setMessage(null)
+    try {
+      const count = await exportLinks(appliedFilters, format)
+      setMessage({ kind: "success", text: t("exportedMessage", { count }) })
+    } catch (error) {
+      setMessage({ kind: "error", text: errorMessage(error, t) })
+    } finally {
+      setExporting(null)
+    }
+  }
+
+  function toggleSelected(code: string, checked: boolean) {
+    setSelected((current) => {
+      const next = new Set(current)
+      if (checked) next.add(code)
+      else next.delete(code)
+      return next
+    })
+  }
+
+  function toggleAllPage(checked: boolean) {
+    setSelected((current) => {
+      const next = new Set(current)
+      for (const link of links) {
+        if (checked) next.add(link.uniqueCode)
+        else next.delete(link.uniqueCode)
+      }
+      return next
+    })
+  }
+
+  const allSelected =
+    links.length > 0 && links.every((link) => selected.has(link.uniqueCode))
+  const someSelected =
+    links.some((link) => selected.has(link.uniqueCode)) && !allSelected
 
   const editorError =
     editor?.mode === "edit"
       ? updateMutation.error
-        ? errorMessage(updateMutation.error)
+        ? errorMessage(updateMutation.error, t)
         : null
       : createMutation.error
-        ? errorMessage(createMutation.error)
+        ? errorMessage(createMutation.error, t)
         : null
 
   return (
     <div className="min-h-screen">
-      <header className="border-b bg-card">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4">
-          <div>
-            <h1 className="text-xl font-semibold">短链管理</h1>
-            <p className="text-sm text-muted-foreground">
-              搜索、创建和维护短链
-            </p>
-          </div>
+      <header className="border-b bg-card shadow-sm">
+        <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <Brand />
           <nav className="flex items-center gap-2">
-            <Button variant="ghost" size="sm" asChild>
-              <Link to="/docs">API 文档</Link>
+            <Button variant="ghost" className="text-muted-foreground" asChild>
+              <Link to="/docs">
+                <BookOpen />
+                {t("navDocs")}
+              </Link>
             </Button>
+            <LanguageToggle />
+            <ThemeToggle />
             <Button
               variant="outline"
-              size="sm"
               onClick={() => logoutMutation.mutate()}
               disabled={logoutMutation.isPending}
             >
               <LogOut />
-              退出登录
+              {t("navLogout")}
             </Button>
           </nav>
         </div>
       </header>
 
-      <main className="mx-auto grid max-w-6xl gap-4 px-4 py-6">
+      <main className="mx-auto grid max-w-[1280px] gap-4 px-4 py-6 sm:px-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <form
-            className="flex flex-1 flex-wrap items-center gap-2"
-            onSubmit={(event) => {
-              event.preventDefault()
-              setPage(1)
-              setQ(searchInput.trim())
-            }}
-          >
-            <div className="relative min-w-56 flex-1">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                className="pl-8"
-                value={searchInput}
-                onChange={(event) => setSearchInput(event.target.value)}
-                placeholder="搜索 URL、短码或备注"
-                aria-label="搜索短链"
-              />
-            </div>
-            <Button type="submit" variant="outline">
-              搜索
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-xl font-bold tracking-tight">{t("listTitle")}</h2>
+            <span className="rounded-full bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary">
+              {t("totalCount", { count: total })}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" onClick={() => setImportOpen(true)}>
+              <Upload />
+              {t("importButton")}
             </Button>
-            {q ? (
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => {
-                  setSearchInput("")
-                  setQ("")
-                  setPage(1)
-                }}
-              >
-                <X />
-                清除
-              </Button>
-            ) : null}
-          </form>
-          <Button onClick={openCreate}>
-            <Plus />
-            新建短链
-          </Button>
+            <Popover open={exportOpen} onOpenChange={setExportOpen}>
+              <PopoverTrigger asChild>
+                <Button variant="outline" disabled={exporting !== null}>
+                  {exporting ? <Loader2 className="animate-spin" /> : <Download />}
+                  {t("exportButton")}
+                  <ChevronDown />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-40 p-1.5">
+                <div className="grid">
+                  <button
+                    type="button"
+                    className="flex items-center justify-between rounded-md px-3 py-2 text-left text-sm hover:bg-muted"
+                    onClick={() => void handleExport("csv")}
+                  >
+                    {t("exportCsv")}
+                  </button>
+                  <button
+                    type="button"
+                    className="flex items-center justify-between rounded-md px-3 py-2 text-left text-sm hover:bg-muted"
+                    onClick={() => void handleExport("json")}
+                  >
+                    {t("exportJson")}
+                  </button>
+                </div>
+              </PopoverContent>
+            </Popover>
+            <Button
+              variant="outline"
+              className="border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive"
+              onClick={() => setDeleteByTimeOpen(true)}
+            >
+              <CalendarX />
+              {t("deleteByTimeButton")}
+            </Button>
+            <Button onClick={openCreate}>
+              <Plus />
+              {t("newLinkButton")}
+            </Button>
+          </div>
         </div>
 
-        {actionError ? (
+        {message ? (
           <div
-            role="alert"
-            className="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+            role={message.kind === "error" ? "alert" : "status"}
+            className={cn(
+              "flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm",
+              message.kind === "error"
+                ? "border-destructive/30 bg-destructive/10 text-destructive"
+                : "border-emerald-500/30 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300",
+            )}
           >
-            <span>{actionError}</span>
+            <span>{message.text}</span>
             <button
               type="button"
-              aria-label="关闭错误提示"
-              onClick={() => setActionError(null)}
+              aria-label={t("closeMessage")}
+              onClick={() => setMessage(null)}
             >
               <X className="size-4" />
             </button>
           </div>
         ) : null}
 
-        <div className="overflow-hidden rounded-lg border bg-card">
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[900px] text-sm">
-              <thead className="bg-muted/60 text-left text-muted-foreground">
-                <tr>
-                  <th className="px-4 py-3 font-medium">短链</th>
-                  <th className="px-4 py-3 font-medium">目标 URL</th>
-                  <th className="px-4 py-3 font-medium">备注</th>
-                  <th className="px-4 py-3 font-medium">状态</th>
-                  <th className="px-4 py-3 font-medium">创建时间</th>
-                  <th className="px-4 py-3 text-right font-medium">操作</th>
+        <section className="overflow-hidden rounded-xl border bg-card shadow-sm">
+          <form
+            className="flex flex-wrap items-center gap-2 p-4"
+            onSubmit={(event: FormEvent<HTMLFormElement>) => {
+              event.preventDefault()
+              applyFilters()
+            }}
+          >
+            <div className="relative min-w-[220px] flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                className="pl-9"
+                value={searchInput}
+                onChange={(event) => setSearchInput(event.target.value)}
+                placeholder={t("searchPlaceholder")}
+                aria-label={t("searchLabel")}
+              />
+            </div>
+            <DateFilterPopover
+              label={t("createdTime")}
+              from={createdFrom}
+              until={createdUntil}
+              onApply={(from, until) => applyDateRange("created", from, until)}
+            />
+            <DateFilterPopover
+              label={t("expiredTime")}
+              from={expiredFrom}
+              until={expiredUntil}
+              onApply={(from, until) => applyDateRange("expired", from, until)}
+            />
+            <Button type="submit">{t("queryButton")}</Button>
+            <Button type="button" variant="ghost" onClick={resetFilters}>
+              <RotateCcw />
+              {t("resetButton")}
+            </Button>
+          </form>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t bg-muted/30 px-4 py-2.5">
+            <label className="flex items-center gap-2 text-sm">
+              <SelectAllCheckbox
+                checked={allSelected}
+                indeterminate={someSelected}
+                onChange={toggleAllPage}
+              />
+              {t("selectAllPage")}
+            </label>
+            {selected.size > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5 text-sm">
+                <span className="mr-1 text-muted-foreground">
+                  {t("selectedCount", { count: selected.size })}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={bulkStatusMutation.isPending}
+                  onClick={() =>
+                    bulkStatusMutation.mutate({
+                      codes: [...selected],
+                      enabled: true,
+                    })
+                  }
+                >
+                  {t("bulkEnable")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={bulkStatusMutation.isPending}
+                  onClick={() =>
+                    bulkStatusMutation.mutate({
+                      codes: [...selected],
+                      enabled: false,
+                    })
+                  }
+                >
+                  {t("bulkDisable")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  onClick={() =>
+                    openDelete([...selected], t("selectedCount", { count: selected.size }))
+                  }
+                >
+                  {t("bulkDelete")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setSelected(new Set())}
+                >
+                  {t("cancelSelection")}
+                </Button>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="overflow-x-auto border-t">
+            <table className="w-full min-w-[980px] text-sm">
+              <thead className="text-left text-xs text-muted-foreground">
+                <tr className="border-b">
+                  <th className="w-16 px-4 py-3 font-medium whitespace-nowrap">{t("columnSelect")}</th>
+                  <th className="px-4 py-3 font-medium">{t("columnLink")}</th>
+                  <th className="px-4 py-3 font-medium">{t("columnRemark")}</th>
+                  <th className="px-4 py-3 font-medium">{t("columnStatus")}</th>
+                  <th className="px-4 py-3 font-medium">{t("columnTime")}</th>
+                  <th className="px-4 py-3 text-right font-medium">{t("columnActions")}</th>
                 </tr>
               </thead>
               <tbody>
                 {listQuery.isLoading ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-10 text-center text-muted-foreground">
+                    <td colSpan={6} className="px-4 py-12 text-center text-muted-foreground">
                       <Loader2 className="mx-auto mb-2 size-5 animate-spin" />
-                      加载中...
+                      {t("loading")}
                     </td>
                   </tr>
                 ) : listQuery.isError ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-10 text-center text-destructive">
-                      {errorMessage(listQuery.error)}
+                    <td colSpan={6} className="px-4 py-12 text-center text-destructive">
+                      {errorMessage(listQuery.error, t)}
                     </td>
                   </tr>
                 ) : links.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-10 text-center text-muted-foreground">
-                      {q ? "没有匹配的短链" : "还没有短链，点击“新建短链”创建"}
+                    <td colSpan={6} className="px-4 py-12 text-center text-muted-foreground">
+                      {t("noData")}
                     </td>
                   </tr>
                 ) : (
-                  links.map((link) => (
-                    <tr key={link.uniqueCode} className="border-t align-top">
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-2">
-                          <a
-                            href={link.shortUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="max-w-56 truncate font-medium underline-offset-4 hover:underline"
-                          >
-                            {link.shortUrl}
-                          </a>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-7"
-                            onClick={() => copyShortUrl(link)}
-                            aria-label={`复制短链 ${link.uniqueCode}`}
-                            title="复制短链"
-                          >
-                            {copiedCode === link.uniqueCode ? (
-                              <Check className="text-green-600" />
-                            ) : (
-                              <Copy />
-                            )}
-                          </Button>
-                        </div>
-                        <div className="mt-1 text-xs text-muted-foreground">
-                          {link.uniqueCode}
-                          {copiedCode === link.uniqueCode ? " · 已复制" : ""}
-                        </div>
-                      </td>
-                      <td className="max-w-72 px-4 py-3">
-                        <a
-                          href={link.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="line-clamp-2 break-all text-blue-700 underline-offset-4 hover:underline"
-                        >
-                          {link.url}
-                        </a>
-                      </td>
-                      <td className="max-w-48 px-4 py-3">
-                        <div className="break-words">{link.remark || "-"}</div>
-                        {link.extendsStr ? (
-                          <div className="mt-1 line-clamp-2 break-all text-xs text-muted-foreground">
-                            {link.extendsStr}
-                          </div>
-                        ) : null}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={
-                            link.isEnabled
-                              ? "inline-flex rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800"
-                              : "inline-flex rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-700"
-                          }
-                        >
-                          {link.isEnabled ? "启用" : "停用"}
-                        </span>
-                        <div className="mt-1 text-xs text-muted-foreground">
-                          {link.expiredAt
-                            ? `到期 ${formatTime(link.expiredAt)}`
-                            : "永久有效"}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 whitespace-nowrap text-muted-foreground">
-                        {formatTime(link.createdAt)}
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex justify-end gap-1">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-8"
-                            onClick={() => openEdit(link)}
-                            aria-label={`编辑 ${link.uniqueCode}`}
-                            title="编辑"
-                          >
-                            <Pencil />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-8"
-                            onClick={() => toggleMutation.mutate({ link })}
-                            disabled={toggleMutation.isPending}
-                            aria-label={
-                              link.isEnabled
-                                ? `停用 ${link.uniqueCode}`
-                                : `启用 ${link.uniqueCode}`
+                  links.map((link) => {
+                    const toggling =
+                      toggleMutation.isPending &&
+                      toggleMutation.variables?.link.uniqueCode ===
+                        link.uniqueCode
+                    return (
+                      <tr
+                        key={link.uniqueCode}
+                        className="border-b last:border-b-0 hover:bg-muted/25"
+                      >
+                        <td className="px-4 py-3 align-top">
+                          <input
+                            type="checkbox"
+                            className="size-4 accent-primary"
+                            aria-label={t("selectLinkAria", { code: link.uniqueCode })}
+                            checked={selected.has(link.uniqueCode)}
+                            onChange={(event) =>
+                              toggleSelected(
+                                link.uniqueCode,
+                                event.target.checked,
+                              )
                             }
-                            title={link.isEnabled ? "停用" : "启用"}
-                          >
-                            <Power />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-8 text-destructive hover:text-destructive"
-                            onClick={() => {
-                              setActionError(null)
-                              setDeleteTarget(link)
-                            }}
-                            aria-label={`删除 ${link.uniqueCode}`}
-                            title="删除"
-                          >
-                            <Trash2 />
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                          />
+                        </td>
+                        <td className="max-w-[380px] px-4 py-3 align-top">
+                          <div className="flex items-start gap-1.5">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <a
+                                  href={link.shortUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="truncate text-primary underline-offset-4 hover:underline"
+                                >
+                                  {link.shortUrl}
+                                </a>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="size-7 shrink-0 text-muted-foreground"
+                                  onClick={() => void copyShortUrl(link)}
+                                  aria-label={t("copyLinkAria", { url: link.shortUrl })}
+                                  title={t("copyShortLink")}
+                                >
+                                  {copiedCode === link.uniqueCode ? (
+                                    <Check className="text-emerald-600" />
+                                  ) : (
+                                    <Copy />
+                                  )}
+                                </Button>
+                              </div>
+                              {copiedCode === link.uniqueCode ? (
+                                <span className="text-xs text-emerald-600">
+                                  {t("copied")}
+                                </span>
+                              ) : null}
+                              <div
+                                className="mt-0.5 truncate text-xs text-muted-foreground"
+                                title={link.url}
+                              >
+                                {link.url}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="max-w-[180px] px-4 py-3 align-top">
+                          <div className="break-words">{link.remark || "-"}</div>
+                          {link.extendsStr ? (
+                            <div className="mt-1 line-clamp-2 break-all text-xs text-muted-foreground">
+                              {link.extendsStr}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td className="px-4 py-3 align-top">
+                          <div className="flex items-center gap-2">
+                            <Switch
+                              checked={link.isEnabled}
+                              disabled={toggling}
+                              aria-label={t("toggleLinkAria", { code: link.uniqueCode })}
+                              onCheckedChange={(checked) =>
+                                toggleMutation.mutate({
+                                  link,
+                                  enabled: checked,
+                                })
+                              }
+                            />
+                            <span
+                              className={cn(
+                                "inline-flex rounded-md px-1.5 py-0.5 text-xs font-medium",
+                                link.isEnabled
+                                  ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+                                  : "bg-muted text-muted-foreground",
+                              )}
+                            >
+                              {link.isEnabled ? t("statusEnabled") : t("statusDisabled")}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 align-top text-xs">
+                          <div>{t("createdAt", { time: formatDateTime(link.createdAt) })}</div>
+                          <div className="mt-0.5 text-muted-foreground">
+                            {link.expiredAt
+                              ? t("expiresAt", { time: formatDateTime(link.expiredAt) })
+                              : t("neverExpires")}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 align-top">
+                          <div className="flex items-center justify-end gap-0.5">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="size-8 text-muted-foreground"
+                              onClick={() => setStatsLink(link)}
+                              aria-label={t("statsViewAria", { code: link.uniqueCode })}
+                              title={t("statsTitle")}
+                            >
+                              <BarChart3 />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="size-8 text-muted-foreground"
+                              onClick={() => setQrLink(link)}
+                              aria-label={t("qrLinkAria", { code: link.uniqueCode })}
+                              title={t("qrTitle")}
+                            >
+                              <QrCode />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="size-8 text-muted-foreground"
+                              onClick={() => openEdit(link)}
+                              aria-label={t("editLinkAria", { code: link.uniqueCode })}
+                              title={t("editLinkAria", { code: link.uniqueCode })}
+                            >
+                              <Pencil />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="size-8 text-destructive hover:text-destructive"
+                              onClick={() =>
+                                openDelete([link.uniqueCode], link.shortUrl)
+                              }
+                              aria-label={t("deleteLinkAria", { code: link.uniqueCode })}
+                              title={t("deleteLinkAria", { code: link.uniqueCode })}
+                            >
+                              <Trash2 />
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })
                 )}
               </tbody>
             </table>
           </div>
+
           <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 text-sm">
             <span className="text-muted-foreground">
-              共 {total} 条，第 {page} / {totalPages} 页
+              {t("pageOf", { page, total: totalPages })}
             </span>
             <div className="flex items-center gap-2">
               <Button
@@ -654,7 +857,7 @@ export default function AdminPage() {
                 onClick={() => setPage((current) => Math.max(1, current - 1))}
               >
                 <ChevronLeft />
-                上一页
+                {t("prevPage")}
               </Button>
               <Button
                 variant="outline"
@@ -664,21 +867,64 @@ export default function AdminPage() {
                   setPage((current) => Math.min(totalPages, current + 1))
                 }
               >
-                下一页
+                {t("nextPage")}
                 <ChevronRight />
               </Button>
             </div>
           </div>
-        </div>
+        </section>
       </main>
 
-      <LinkEditorDialog
-        editor={editor}
-        pending={createMutation.isPending || updateMutation.isPending}
-        error={editorError}
-        onClose={closeEditor}
-        onSubmit={submitForm}
-      />
+      {editor !== null ? (
+        <Suspense fallback={null}>
+          <LinkEditorDialog
+            editor={editor}
+            pending={createMutation.isPending || updateMutation.isPending}
+            error={editorError}
+            onClose={closeEditor}
+            onSubmit={submitEditor}
+          />
+        </Suspense>
+      ) : null}
+
+      {qrLink !== null ? (
+        <Suspense fallback={null}>
+          <QrDialog link={qrLink} onClose={() => setQrLink(null)} />
+        </Suspense>
+      ) : null}
+
+      {statsLink !== null ? (
+        <Suspense fallback={null}>
+          <StatsDialog link={statsLink} onClose={() => setStatsLink(null)} />
+        </Suspense>
+      ) : null}
+
+      {importOpen ? (
+        <Suspense fallback={null}>
+          <ImportDialog
+            open={true}
+            onOpenChange={setImportOpen}
+            onImported={() => {
+              void invalidate()
+            }}
+          />
+        </Suspense>
+      ) : null}
+
+      {deleteByTimeOpen ? (
+        <Suspense fallback={null}>
+          <DeleteByTimeDialog
+            open={true}
+            onOpenChange={setDeleteByTimeOpen}
+            onDeleted={(count) => {
+              if (count > 0) {
+                setMessage({ kind: "success", text: t("deletedMessage", { count }) })
+              }
+              void invalidate()
+            }}
+          />
+        </Suspense>
+      ) : null}
 
       <Dialog
         open={deleteTarget !== null}
@@ -686,17 +932,20 @@ export default function AdminPage() {
           if (!open && !deleteMutation.isPending) setDeleteTarget(null)
         }}
       >
-        <DialogContent>
+        <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>确认删除短链</DialogTitle>
+            <DialogTitle>
+              {deleteTarget?.isBatch ? t("confirmBulkDeleteTitle") : t("confirmDeleteTitle")}
+            </DialogTitle>
             <DialogDescription>
-              删除后短码 {deleteTarget?.uniqueCode} 将立即停止跳转，且无法恢复。
+              {deleteTarget?.isBatch
+                ? t("confirmBulkDeleteDescription", { count: deleteTarget.codes.length })
+                : t("confirmDeleteDescription", { code: deleteTarget?.codes[0] ?? "" })}
             </DialogDescription>
           </DialogHeader>
           {deleteTarget ? (
-            <div className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-sm">
-              <ExternalLink className="size-4 shrink-0 text-muted-foreground" />
-              <span className="break-all">{deleteTarget.shortUrl}</span>
+            <div className="break-all rounded-md border bg-muted/40 px-3 py-2 text-sm">
+              {deleteTarget.label}
             </div>
           ) : null}
           <DialogFooter>
@@ -705,17 +954,19 @@ export default function AdminPage() {
               onClick={() => setDeleteTarget(null)}
               disabled={deleteMutation.isPending}
             >
-              取消
+              {t("cancelButton")}
             </Button>
             <Button
               variant="destructive"
               onClick={() => {
-                if (deleteTarget) deleteMutation.mutate(deleteTarget.uniqueCode)
+                if (deleteTarget) deleteMutation.mutate(deleteTarget.codes)
               }}
               disabled={deleteMutation.isPending}
             >
-              {deleteMutation.isPending ? <Loader2 className="animate-spin" /> : null}
-              确认删除
+              {deleteMutation.isPending ? (
+                <Loader2 className="animate-spin" />
+              ) : null}
+              {t("confirmDeleteButton")}
             </Button>
           </DialogFooter>
         </DialogContent>

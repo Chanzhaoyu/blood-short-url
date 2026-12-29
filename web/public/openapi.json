@@ -418,6 +418,50 @@
         }
       }
     },
+    "/api/url/{uniqueCode}/stats": {
+      "get": {
+        "summary": "Get click statistics for a short link",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/UniqueCode"
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                7,
+                30
+              ],
+              "default": 30
+            },
+            "description": "Number of UTC days to include (7 or 30)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Click statistics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessStats"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/{uniqueCode}": {
       "get": {
         "summary": "Redirect to the target URL",
@@ -927,6 +971,119 @@
             "type": "string",
             "enum": [
               "DATABASE_UNAVAILABLE"
+            ]
+          }
+        }
+      },
+      "DailyStat": {
+        "type": "object",
+        "required": [
+          "date",
+          "clicks"
+        ],
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date"
+          },
+          "clicks": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "SourceStat": {
+        "type": "object",
+        "required": [
+          "source",
+          "clicks"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "clicks": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "RecentClick": {
+        "type": "object",
+        "required": [
+          "clickedAt",
+          "source"
+        ],
+        "properties": {
+          "clickedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "LinkStats": {
+        "type": "object",
+        "required": [
+          "days",
+          "total",
+          "uniqueVisitors",
+          "daily",
+          "sources",
+          "recent"
+        ],
+        "properties": {
+          "days": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "uniqueVisitors": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "daily": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DailyStat"
+            }
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceStat"
+            }
+          },
+          "recent": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecentClick"
+            }
+          }
+        }
+      },
+      "SuccessStats": {
+        "type": "object",
+        "required": [
+          "data",
+          "msg",
+          "status"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/LinkStats"
+          },
+          "msg": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "Success"
             ]
           }
         }

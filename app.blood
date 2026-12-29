@@ -81,6 +81,10 @@ fn api_operation(mut s: Service, req: http.Request, id: u32) -> http.Response ne
         } else if id == 5 {
             delete_link(mut s.db, mut s.cache, code)?
             success("null", "删除成功")
+        } else if id == 17 {
+            let pairs = query_pairs(req)?
+            let days = stats_days(pairs)?
+            success(std.json.encode(link_stats(mut s.db, code, days)?), "操作成功")
         } else {
             fail internal()
         }
@@ -154,7 +158,7 @@ fn handle_request(mut s: Service, mut req: http.Request) -> http.Response needs 
     if id == 10 || id == 12 || id == 15 { return serve_spa(s.cfg, req) }
     if id == 11 { return serve_openapi(s.cfg, req) }
     if id == 16 { return serve_assets(s.cfg, req) }
-    if id >= 1 && id <= 7 { return handle_api(mut s, req, id) }
+    if (id >= 1 && id <= 7) || id == 17 { return handle_api(mut s, req, id) }
     if id == 8 {
         let code = req.param(0) ?? ""
         let found = match try destination(mut s.db, mut s.cache, s.cfg, code) {
@@ -164,7 +168,14 @@ fn handle_request(mut s: Service, mut req: http.Request) -> http.Response needs 
                 return http.Response.text(500, "Internal Server Error")
             }
         }
-        if found is .Some(url) { return http.Response.empty(302).with_header("Location", url) }
+        if found is .Some(url) {
+            if req.method() == .Get {
+                if !record_click(mut s.db, code, req, now()) {
+                    std.sys.Stdio.eprintln("Click tracking failure: ${code}")
+                }
+            }
+            return http.Response.empty(302).with_header("Location", url)
+        }
         return html_not_found()
     }
     let path = std.text.from_utf8_slice(req.path()) ?? ""
@@ -203,6 +214,7 @@ fn register_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/api/auth/logout", 14)?
     b.add(.Get, "/admin/*path", 15)?
     b.add(.Get, "/assets/*path", 16)?
+    b.add(.Get, "/api/url/{uniqueCode}/stats", 17)?
 }
 
 layer App.Live(move state: std.sync.Mutex<Service>): http.App needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
@@ -216,26 +228,49 @@ layer App.Live(move state: std.sync.Mutex<Service>): http.App needs { std.sys.Fs
 }
 
 fn db_init(mut db: bsqlite.Database, cfg: Config, resolved: str, allow_create: bool) -> () needs { std.sys.Fs } fails { StartupError } {
-    let present = match try db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='Urls'") {
+    let urls_present = match try db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='Urls'") {
         .Ok(rows) => !rows.rows.is_empty(),
         .Err(e) => fail StartupError { msg: "cannot read database schema at ${resolved}: ${std.text.show(e)}" },
     }
-    if present {
+    if urls_present {
         match try db.query("SELECT id,url,uniqueCode,remark,extendsStr,isEnabled,isDelete,expiredAt,createdAt,updatedAt FROM Urls LIMIT 0") {
-            .Ok(_) => return,
+            .Ok(_) => {},
             .Err(e) => fail StartupError { msg: "database ${resolved} has an incompatible Urls table: ${std.text.show(e)}" },
         }
+    } else {
+        if !allow_create && cfg.production {
+            fail StartupError { msg: "database ${resolved} is missing the Urls table; run 'short-url init'" }
+        }
+        match try db.exec("CREATE TABLE IF NOT EXISTS \"Urls\" (\"id\" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, \"url\" TEXT NOT NULL, \"uniqueCode\" TEXT NOT NULL, \"remark\" TEXT NOT NULL, \"extendsStr\" TEXT NOT NULL, \"isEnabled\" BOOLEAN NOT NULL DEFAULT true, \"isDelete\" BOOLEAN NOT NULL DEFAULT false, \"expiredAt\" INTEGER, \"createdAt\" INTEGER NOT NULL, \"updatedAt\" INTEGER NOT NULL)") {
+            .Ok(_) => {},
+            .Err(e) => fail StartupError { msg: "cannot create Urls table in ${resolved}: ${std.text.show(e)}" },
+        }
+        match try db.exec("CREATE UNIQUE INDEX IF NOT EXISTS \"Urls_uniqueCode_key\" ON \"Urls\"(\"uniqueCode\")") {
+            .Ok(_) => {},
+            .Err(e) => fail StartupError { msg: "cannot create Urls index in ${resolved}: ${std.text.show(e)}" },
+        }
     }
-    if !allow_create && cfg.production {
-        fail StartupError { msg: "database ${resolved} is missing the Urls table; run 'short-url init'" }
+    let clicks_present = match try db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='Clicks'") {
+        .Ok(rows) => !rows.rows.is_empty(),
+        .Err(e) => fail StartupError { msg: "cannot read database schema at ${resolved}: ${std.text.show(e)}" },
     }
-    match try db.exec("CREATE TABLE IF NOT EXISTS \"Urls\" (\"id\" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, \"url\" TEXT NOT NULL, \"uniqueCode\" TEXT NOT NULL, \"remark\" TEXT NOT NULL, \"extendsStr\" TEXT NOT NULL, \"isEnabled\" BOOLEAN NOT NULL DEFAULT true, \"isDelete\" BOOLEAN NOT NULL DEFAULT false, \"expiredAt\" INTEGER, \"createdAt\" INTEGER NOT NULL, \"updatedAt\" INTEGER NOT NULL)") {
-        .Ok(_) => {},
-        .Err(e) => fail StartupError { msg: "cannot create Urls table in ${resolved}: ${std.text.show(e)}" },
-    }
-    match try db.exec("CREATE UNIQUE INDEX IF NOT EXISTS \"Urls_uniqueCode_key\" ON \"Urls\"(\"uniqueCode\")") {
-        .Ok(_) => {},
-        .Err(e) => fail StartupError { msg: "cannot create Urls index in ${resolved}: ${std.text.show(e)}" },
+    if clicks_present {
+        match try db.query("SELECT id,uniqueCode,clickedAt,source,visitor FROM Clicks LIMIT 0") {
+            .Ok(_) => {},
+            .Err(e) => fail StartupError { msg: "database ${resolved} has an incompatible Clicks table: ${std.text.show(e)}" },
+        }
+    } else {
+        if !allow_create && cfg.production {
+            fail StartupError { msg: "database ${resolved} is missing the Clicks table; run 'short-url init'" }
+        }
+        match try db.exec("CREATE TABLE IF NOT EXISTS \"Clicks\" (\"id\" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, \"uniqueCode\" TEXT NOT NULL, \"clickedAt\" INTEGER NOT NULL, \"source\" TEXT NOT NULL, \"visitor\" TEXT NOT NULL)") {
+            .Ok(_) => {},
+            .Err(e) => fail StartupError { msg: "cannot create Clicks table in ${resolved}: ${std.text.show(e)}" },
+        }
+        match try db.exec("CREATE INDEX IF NOT EXISTS \"Clicks_uniqueCode_clickedAt\" ON \"Clicks\"(\"uniqueCode\",\"clickedAt\")") {
+            .Ok(_) => {},
+            .Err(e) => fail StartupError { msg: "cannot create Clicks index in ${resolved}: ${std.text.show(e)}" },
+        }
     }
 }
 

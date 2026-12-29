@@ -1,0 +1,107 @@
+namespace blood_short_url
+
+@derive(std.Json)
+struct DailyStat { date: str, clicks: i64 }
+
+@derive(std.Json)
+struct SourceStat { source: str, clicks: i64 }
+
+@derive(std.Json)
+struct RecentClick { clickedAt: str, source: str }
+
+@derive(std.Json)
+struct LinkStats {
+    days: u64,
+    total: i64,
+    uniqueVisitors: i64,
+    daily: Vec<DailyStat>,
+    sources: Vec<SourceStat>,
+    recent: Vec<RecentClick>,
+}
+
+fn stats_days(pairs: [(str,str)]) -> u64 fails { ApiError } {
+    let .Some(value) = http.Form.get_view(pairs, "days") else { return 30u64 }
+    let trimmed = value.trim()
+    if trimmed.is_empty() { return 30u64 }
+    if trimmed == "7" { return 7u64 }
+    if trimmed == "30" { return 30u64 }
+    fail invalid("INVALID_QUERY", "days must be 7 or 30")
+}
+
+fn referer_source(referer: str) -> str {
+    let parsed = std.url.parse(referer) ?? { return "" }
+    if parsed.host.is_empty() { return "" }
+    parsed.host.clone()
+}
+
+fn record_click(mut db: bsqlite.Database, code: str, req: http.Request, at: i64) -> bool needs { std.sys.Fs } {
+    let source = ""
+    if req.header("referer") is .Some(referer) {
+        source = referer_source(referer)
+    }
+    let forwarded = req.header("x-forwarded-for") ?? ""
+    let real = req.header("x-real-ip") ?? ""
+    let agent = req.header("user-agent") ?? ""
+    let language = req.header("accept-language") ?? ""
+    let ip = if !forwarded.trim().is_empty() { forwarded } else { real }
+    let basis = "${ip}|${agent}|${language}"
+    let digest = std.crypto.sha256(basis)
+    let visitor = std.enc.hex_str(digest)
+    let inserted = try db.exec_params("INSERT INTO Clicks(uniqueCode,clickedAt,source,visitor) VALUES(?,?,?,?)", [
+        bsqlite.OwnedVal.text(code), bsqlite.OwnedVal.Int(at),
+        bsqlite.OwnedVal.text(source), bsqlite.OwnedVal.text(visitor)])
+    inserted.is_ok()
+}
+
+fn link_stats(mut db: bsqlite.Database, code: str, days: u64) -> LinkStats needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    let exists = db.query_params("SELECT 1 FROM Urls WHERE uniqueCode=? AND isDelete=0 LIMIT 1", [bsqlite.OwnedVal.text(code)]) ?? { fail internal() }
+    if exists.rows.is_empty() { fail missing() }
+    let at = now()
+    let today = at / 86400000
+    let start_day = today - (days.to_i64() - 1)
+    let start_ms = start_day * 86400000
+    let end_ms = (today + 1) * 86400000
+
+    let total_rows = db.query_params("SELECT COUNT(*) FROM Clicks WHERE uniqueCode=? AND clickedAt>=? AND clickedAt<?", [
+        bsqlite.OwnedVal.text(code), bsqlite.OwnedVal.Int(start_ms), bsqlite.OwnedVal.Int(end_ms)]) ?? { fail internal() }
+    let total = total_rows.rows[0].vals[0].as_i64() ?? 0
+
+    let visitor_rows = db.query_params("SELECT COUNT(DISTINCT visitor) FROM Clicks WHERE uniqueCode=? AND clickedAt>=? AND clickedAt<?", [
+        bsqlite.OwnedVal.text(code), bsqlite.OwnedVal.Int(start_ms), bsqlite.OwnedVal.Int(end_ms)]) ?? { fail internal() }
+    let unique_visitors = visitor_rows.rows[0].vals[0].as_i64() ?? 0
+
+    let day_rows = db.query_params("SELECT clickedAt/86400000 AS day, COUNT(*) AS total FROM Clicks WHERE uniqueCode=? AND clickedAt>=? AND clickedAt<? GROUP BY day ORDER BY day", [
+        bsqlite.OwnedVal.text(code), bsqlite.OwnedVal.Int(start_ms), bsqlite.OwnedVal.Int(end_ms)]) ?? { fail internal() }
+    let counts = Map.new<i64,i64>()
+    for row in day_rows.rows {
+        let day = row.vals[0].as_i64() ?? { fail internal() }
+        counts.insert(day, row.vals[1].as_i64() ?? 0)
+    }
+    let daily: Vec<DailyStat> = []
+    for offset in 0..days {
+        let day = start_day + offset.to_i64()
+        let date = iso(day * 86400000)
+        daily.push(DailyStat { date: date[0..10].clone(), clicks: counts.lookup(day) ?? 0 })
+    }
+
+    let source_rows = db.query_params("SELECT source, COUNT(*) AS total FROM Clicks WHERE uniqueCode=? AND clickedAt>=? AND clickedAt<? AND source<>'' GROUP BY source ORDER BY total DESC, source ASC LIMIT 10", [
+        bsqlite.OwnedVal.text(code), bsqlite.OwnedVal.Int(start_ms), bsqlite.OwnedVal.Int(end_ms)]) ?? { fail internal() }
+    let sources: Vec<SourceStat> = []
+    for row in source_rows.rows {
+        sources.push(SourceStat {
+            source: row.vals[0].as_str() ?? "",
+            clicks: row.vals[1].as_i64() ?? 0,
+        })
+    }
+
+    let recent_rows = db.query_params("SELECT clickedAt, source FROM Clicks WHERE uniqueCode=? AND clickedAt>=? AND clickedAt<? ORDER BY clickedAt DESC, id DESC LIMIT 10", [
+        bsqlite.OwnedVal.text(code), bsqlite.OwnedVal.Int(start_ms), bsqlite.OwnedVal.Int(end_ms)]) ?? { fail internal() }
+    let recent: Vec<RecentClick> = []
+    for row in recent_rows.rows {
+        recent.push(RecentClick {
+            clickedAt: iso(stored_ms(row.vals[0])?),
+            source: row.vals[1].as_str() ?? "",
+        })
+    }
+    LinkStats { days, total, uniqueVisitors: unique_visitors, daily, sources, recent }
+}
