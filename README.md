@@ -40,7 +40,7 @@ blood build --release blood_short_url.main -o release/short-url
 
 | 键 | 默认值 | 说明 |
 |---|---|---|
-| `DATABASE_URL` | 无（必填） | `file:<path>` 形式，不接受查询参数或片段 |
+| `DATABASE_URL` | 无（必填） | `file:<path>` 形式，不接受查询参数或片段；示例 `file:./data/short-url.db`，生产使用绝对路径如 `file:/var/lib/short-url/short-url.db` |
 | `SECRET_KEY` | 无（必填） | 管理 API 的 `Secret-key` 请求头值；任何环境都拒绝缺失、弱密钥、示例占位值与少于 16 位的值 |
 | `DOMAIN` | `http://localhost:<PORT>` | 生成 `shortUrl` 的基础地址；自动补全协议并去除末尾斜杠，仅接受不含路径、查询、片段和用户信息的 origin |
 | `HOST` | `127.0.0.1` | 监听地址；非生产环境仅允许 `127.0.0.1` 或 `localhost` |
@@ -51,7 +51,7 @@ blood build --release blood_short_url.main -o release/short-url
 
 ### SQLite 初始化
 
-- 显式初始化：`./short-url init` 按 `.env` 创建 SQLite 文件、`Urls` 表和唯一索引；可重复执行，不覆盖或修改已有数据；已存在的表缺少所需列时失败。
+- 显式初始化：`./short-url init` 按 `.env` 创建 SQLite 文件、`Urls` 表和唯一索引，并自动创建缺失的父目录；可重复执行，不覆盖或修改已有数据；已存在的表缺少所需列时失败。
 - **非生产环境**：正常启动时，`DATABASE_URL` 指向的 SQLite 文件不存在会自动创建文件、`Urls` 表和唯一索引。
 - **生产环境（`NODE_ENV=production`）**：正常启动不会创建数据库；要求 `DATABASE_URL` 为绝对路径、文件已存在（普通文件且硬链接数为 1）且包含 `Urls` 表。新环境先执行 `./short-url init`，再正常启动。
 - **已有数据库**：目标文件必须是普通文件且硬链接数为 1；仅支持当前第一版 `Urls` 表结构，不执行迁移或补建，缺少所需列时启动失败。
@@ -65,7 +65,20 @@ blood build --release blood_short_url.main -o release/short-url
 `release/` 是约定的构建输出目录，已加入 `.gitignore`。部署时将 `release/short-url` 与 `.env` 放到同一目录，并在该目录运行：
 
 ```sh
+./short-url init
 ./short-url
+```
+
+生产环境 `.env` 示例：
+
+```sh
+NODE_ENV=production
+DATABASE_URL=file:/var/lib/short-url/short-url.db
+# 替换为至少 16 位随机值
+SECRET_KEY=replace-with-a-random-secret-at-least-16-chars
+DOMAIN=https://s.example.com
+HOST=0.0.0.0
+PORT=9031
 ```
 
 ## 日志

@@ -79,3 +79,16 @@ test "startup diagnostics name the path and missing table" {
         bsqlite.Database.close(move db)
     }
 }
+
+test "init creates missing parent directories for relative database paths" {
+    provide { std.sys.MemFs } {
+        let cfg = Config {
+            database_url: "file:./data/nested/short-url.db", domain: "http://localhost:9031", host: "127.0.0.1",
+            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: false,
+        }
+        let resolved = init_database(cfg)?
+        assert resolved == "data/nested/short-url.db"
+        assert std.sys.Fs.exists("data/nested")?
+        assert std.sys.Fs.exists("data/nested/short-url.db")?
+    }
+}

@@ -9,5 +9,6 @@
 /blood_short_url
 /short-url
 /.env
+/data/
 /release/
 .DS_Store

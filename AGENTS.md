@@ -82,7 +82,7 @@ cp .env.example .env
 ## 运行时约束
 
 - 纯 Blood 实现，工具链通过 `package.blood` 的 `toolchain` 与 `package.lock` 固定为 Blood `v0.0.26`；文本文件使用 LF（`.gitattributes`）。
-- `init` 子命令：任意环境可按 `.env` 创建 SQLite 文件、`Urls` 表与唯一索引；可重复执行，不覆盖已有数据，已有表缺少所需列时失败。
+- `init` 子命令：任意环境可按 `.env` 创建 SQLite 文件、`Urls` 表与唯一索引，并自动创建缺失的父目录；可重复执行，不覆盖已有数据，已有表缺少所需列时失败。`.env.example` 使用 `file:./data/short-url.db`，`data/` 已忽略；生产示例使用 `/var/lib/short-url/short-url.db`。
 - 非生产环境首次启动：`DATABASE_URL` 指向的文件不存在时自动创建 SQLite 文件、`Urls` 表与唯一索引。
 - 已有数据库文件必须为普通文件且硬链接数为 1；仅支持当前第一版 schema，不执行迁移或补建索引；`Urls` 表缺少所需列时启动失败。
 - 任何环境启动都要求 `SECRET_KEY` 非空、至少 16 位且不是弱值或占位值。
@@ -93,8 +93,8 @@ cp .env.example .env
 ## 测试与质量保障
 
 - 测试为同命名空间 `*_tests.blood` 中的 Blood `test "..."`，由 `blood test` 自动发现并运行。
-- 当前 11 个测试：
-  - `app_tests.blood`：`GET /health` 在 SQLite 可用时返回 200 JSON；`init` 生产模式幂等建库并保留数据、随后可正常启动；启动诊断包含数据库路径与缺表提示。
+- 当前 12 个测试：
+  - `app_tests.blood`：`GET /health` 在 SQLite 可用时返回 200 JSON；`init` 生产模式幂等建库并保留数据、随后可正常启动；启动诊断包含数据库路径与缺表提示；`init` 自动创建缺失父目录。
   - `auth/auth_tests.blood`：密钥比较、弱密钥/占位值判定、域名归一化；`.env` 解析与默认值回退；非法数字、缺失 `DATABASE_URL`、不支持的 `SECRET_KEY`/`HOST`、带路径 `DOMAIN` 与 `PORT=0` 的校验；配置错误消息包含失败键且不包含值。
   - `url/filters_tests.blood`：日期范围校验、字面搜索 SQL 结构与绑定参数数量、超大 `limit` 收敛、0 基 `offset` 边界。
   - `url/links_tests.blood`：LRU 刷新顺序与 TTL 到期边界；SQLite 创建、重复短码、启停、过期、软删除、缓存失效、自动短码与列表查询。
