@@ -16,7 +16,7 @@ test "link lifecycle, cache invalidation and expiry through SQLite" {
         defer bsqlite.Database.close(move db)
         let cfg = Config {
             database_url: "file:/links.db", domain: "https://s.test", host: "127.0.0.1",
-            port: 9031, ttl: 60, capacity: 10, secret: "test-secret", production: false, admin_password: .None,
+            port: 9031, ttl: 60, capacity: 10, secret: "test-secret", production: false, admin_password: .None, web_dir: .None,
         }
         db_init(mut db, cfg, "/links.db", false)?
         let cache = Cache {}

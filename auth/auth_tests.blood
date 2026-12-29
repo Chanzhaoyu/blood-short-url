@@ -50,6 +50,11 @@ test "dotenv settings parse values and fall back to defaults" {
         .with_dotenv_str("DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nADMIN_PASSWORD=correct-horse-battery\n", ".env")
     let cfg2 = settings_from(enabled.finish()?)?
     assert cfg2.admin_password == .Some("correct-horse-battery")
+    assert cfg2.web_dir.is_none()
+    let with_web = config.Loader.new()
+        .with_dotenv_str("DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nWEB_DIR=./web/dist/\n", ".env")
+    let cfg3 = settings_from(with_web.finish()?)?
+    assert cfg3.web_dir == .Some("web/dist")
 }
 
 test "admin password must be strong and distinct from secret" {

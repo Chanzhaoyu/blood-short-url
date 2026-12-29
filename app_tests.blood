@@ -5,7 +5,7 @@ test "password login issues bearer token and logout revokes it" {
         let cfg = Config {
             database_url: "file:/auth.db", domain: "http://127.0.0.1:9031", host: "127.0.0.1",
             port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: false,
-            admin_password: .Some("correct-horse-battery"),
+            admin_password: .Some("correct-horse-battery"), web_dir: .None,
         }
         let db = bsqlite.Database.open_rw("/auth.db")?
         let init = try db_init(mut db, cfg, "/auth.db", false)
@@ -47,7 +47,7 @@ test "login rejects invalid passwords, rate limits failures, and expires tokens"
         let cfg = Config {
             database_url: "file:/auth2.db", domain: "http://127.0.0.1:9031", host: "127.0.0.1",
             port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: false,
-            admin_password: .Some("correct-horse-battery"),
+            admin_password: .Some("correct-horse-battery"), web_dir: .None,
         }
         let db = bsqlite.Database.open_rw("/auth2.db")?
         let init = try db_init(mut db, cfg, "/auth2.db", false)
@@ -85,7 +85,7 @@ test "login is disabled when ADMIN_PASSWORD is unset" {
         let cfg = Config {
             database_url: "file:/auth3.db", domain: "http://127.0.0.1:9031", host: "127.0.0.1",
             port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: false,
-            admin_password: .None,
+            admin_password: .None, web_dir: .None,
         }
         let db = bsqlite.Database.open_rw("/auth3.db")?
         let init = try db_init(mut db, cfg, "/auth3.db", false)
@@ -107,7 +107,7 @@ test "health checks SQLite and returns JSON status" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
         let cfg = Config {
             database_url: "file:/health.db", domain: "http://127.0.0.1:9031", host: "127.0.0.1",
-            port: 9031, ttl: 60, capacity: 10, secret: "test-secret", production: false, admin_password: .None,
+            port: 9031, ttl: 60, capacity: 10, secret: "test-secret", production: false, admin_password: .None, web_dir: .None,
         }
         let db = bsqlite.Database.open_rw("/health.db")?
         let init = try db_init(mut db, cfg, "/health.db", false)
@@ -128,7 +128,7 @@ test "init creates schema idempotently and allows production startup" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let cfg = Config {
             database_url: "file:/init.db", domain: "https://s.test", host: "127.0.0.1",
-            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: true, admin_password: .None,
+            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: true, admin_password: .None, web_dir: .None,
         }
         assert init_database(cfg)? == "/init.db"
         let body = std.json.Value.parse("{\"url\":\"https://example.com/a\",\"uniqueCode\":\"abc\"}")?
@@ -160,7 +160,7 @@ test "startup diagnostics name the path and missing table" {
     provide { std.sys.MemFs } {
         let prod = Config {
             database_url: "file:/missing.db", domain: "https://s.test", host: "127.0.0.1",
-            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: true, admin_password: .None,
+            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: true, admin_password: .None, web_dir: .None,
         }
         let missing = try inspect_database_path("/missing.db", true)
         assert missing.is_err()
@@ -169,7 +169,7 @@ test "startup diagnostics name the path and missing table" {
         }
         let relative_cfg = Config {
             database_url: "file:relative.db", domain: "https://s.test", host: "127.0.0.1",
-            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: true, admin_password: .None,
+            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: true, admin_password: .None, web_dir: .None,
         }
         let relative = try database_path(relative_cfg)
         assert relative.is_err()
@@ -187,7 +187,7 @@ test "init creates missing parent directories for relative database paths" {
     provide { std.sys.MemFs } {
         let cfg = Config {
             database_url: "file:./data/nested/short-url.db", domain: "http://localhost:9031", host: "127.0.0.1",
-            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: false, admin_password: .None,
+            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: false, admin_password: .None, web_dir: .None,
         }
         let resolved = init_database(cfg)?
         assert resolved == "data/nested/short-url.db"
@@ -221,4 +221,121 @@ test "admin page is embedded with sessionStorage and hash CSP" {
     assert ADMIN_HTML.contains("textContent") && !ADMIN_HTML.contains("innerHTML")
     assert ADMIN_HTML.contains("/api/url/shorten") && ADMIN_HTML.contains("navigator.clipboard")
     assert ADMIN_HTML.contains("confirm(")
+}
+
+test "web directory serves SPA, assets, and openapi with security headers" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/web/assets")?
+        std.sys.Fs.write("/web/index.html", std.bytes.of_str("<!doctype html><div id=root></div>"))?
+        std.sys.Fs.write("/web/assets/app-abc123.js", std.bytes.of_str("console.log(1)"))?
+        std.sys.Fs.write("/web/openapi.json", std.bytes.of_str("{\"openapi\":\"3.0.3\"}"))?
+        let cfg = Config {
+            database_url: "file:/web.db", domain: "http://127.0.0.1:9031", host: "127.0.0.1",
+            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: false,
+            admin_password: .None, web_dir: .Some("/web"),
+        }
+        let db = bsqlite.Database.open_rw("/web.db")?
+        let init = try db_init(mut db, cfg, "/web.db", false)
+        if init is .Err(e) {
+            bsqlite.Database.close(move db)
+            fail e
+        }
+        let state = std.sync.Mutex.new(Service { cfg, db: move db })
+        provide { App.Live(move state), http.Exchange.FromApp } {
+            let srv: http.TestServer = http.TestServer.new()?
+            for path in ["/admin", "/admin/login", "/docs"] {
+                let res = srv.get(path)
+                assert res.status == 200
+                assert res.body_text()?.contains("id=root")
+                assert res.header("Content-Security-Policy") is .Some(_)
+                assert res.header("X-Content-Type-Options") == .Some("nosniff")
+                assert res.header("Cache-Control") == .Some("no-store")
+            }
+            let asset = srv.get("/assets/app-abc123.js")
+            assert asset.status == 200
+            assert asset.body_text()? == "console.log(1)"
+            assert asset.header("Cache-Control") == .Some("public, max-age=31536000, immutable")
+            assert asset.header("Content-Security-Policy") is .Some(_)
+            let spec = srv.get("/openapi.json")
+            assert spec.status == 200
+            assert spec.body_text()? == "{\"openapi\":\"3.0.3\"}"
+            assert spec.header("Cache-Control") == .Some("no-cache")
+        }
+    }
+}
+
+test "missing WEB_DIR or index disables static routes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        let cfg = Config {
+            database_url: "file:/nofiles.db", domain: "http://127.0.0.1:9031", host: "127.0.0.1",
+            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: false,
+            admin_password: .None, web_dir: .None,
+        }
+        let db = bsqlite.Database.open_rw("/nofiles.db")?
+        let init = try db_init(mut db, cfg, "/nofiles.db", false)
+        if init is .Err(e) {
+            bsqlite.Database.close(move db)
+            fail e
+        }
+        let state = std.sync.Mutex.new(Service { cfg, db: move db })
+        provide { App.Live(move state), http.Exchange.FromApp } {
+            let srv: http.TestServer = http.TestServer.new()?
+            for path in ["/admin", "/admin/login", "/docs", "/assets/app.js", "/openapi.json"] {
+                assert srv.get(path).status == 404
+            }
+        }
+    }
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/empty")?
+        let cfg = Config {
+            database_url: "file:/noindex.db", domain: "http://127.0.0.1:9031", host: "127.0.0.1",
+            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: false,
+            admin_password: .None, web_dir: .Some("/empty"),
+        }
+        let db = bsqlite.Database.open_rw("/noindex.db")?
+        let init = try db_init(mut db, cfg, "/noindex.db", false)
+        if init is .Err(e) {
+            bsqlite.Database.close(move db)
+            fail e
+        }
+        let state = std.sync.Mutex.new(Service { cfg, db: move db })
+        provide { App.Live(move state), http.Exchange.FromApp } {
+            let srv: http.TestServer = http.TestServer.new()?
+            assert srv.get("/admin").status == 404
+            assert srv.get("/docs").status == 404
+            assert srv.get("/assets/app.js").status == 404
+            assert srv.get("/openapi.json").status == 404
+        }
+    }
+}
+
+test "static serving rejects traversal and symlink escapes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/web/assets")?
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.Fs.write("/web/index.html", std.bytes.of_str("index"))?
+        std.sys.Fs.write("/outside/secret.txt", std.bytes.of_str("top-secret"))?
+        std.sys.Fs.symlink("/outside/secret.txt", "/web/assets/leak.txt")?
+        std.sys.Fs.symlink("/outside", "/web/assets/linkdir")?
+        let cfg = Config {
+            database_url: "file:/traversal.db", domain: "http://127.0.0.1:9031", host: "127.0.0.1",
+            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: false,
+            admin_password: .None, web_dir: .Some("/web"),
+        }
+        let db = bsqlite.Database.open_rw("/traversal.db")?
+        let init = try db_init(mut db, cfg, "/traversal.db", false)
+        if init is .Err(e) {
+            bsqlite.Database.close(move db)
+            fail e
+        }
+        let state = std.sync.Mutex.new(Service { cfg, db: move db })
+        provide { App.Live(move state), http.Exchange.FromApp } {
+            let srv: http.TestServer = http.TestServer.new()?
+            for path in ["/assets/leak.txt", "/assets/linkdir/secret.txt", "/assets/%2e%2e/outside/secret.txt", "/assets/..%2f..%2foutside%2fsecret.txt"] {
+                let res = srv.get(path)
+                assert res.status == 404 || res.status == 400
+                assert !res.body_text()?.contains("top-secret")
+            }
+        }
+    }
 }

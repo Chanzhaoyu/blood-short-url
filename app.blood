@@ -91,6 +91,51 @@ fn html_not_found() -> http.Response {
     http.Response.text(404, "<!doctype html><meta charset=utf-8><title>404</title><h1>Not Found</h1>").with_content_type("text/html; charset=utf-8")
 }
 
+const STATIC_CSP: str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+
+fn web_index_available(cfg: Config) -> bool needs { std.sys.Fs } {
+    let .Some(dir) = cfg.web_dir else { return false }
+    let index = std.path.join(dir, "index.html")
+    match try std.sys.Fs.lstat(index) {
+        .Ok(meta) => meta.kind == .File,
+        .Err(_) => false,
+    }
+}
+
+fn with_static_headers(move response: http.Response) -> http.Response {
+    response
+        .with_header("Content-Security-Policy", STATIC_CSP)
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Referrer-Policy", "no-referrer")
+}
+
+fn serve_web(cfg: Config, req: http.Request, raw_path: str, move cache_control: Option<str>) -> http.Response needs { std.sys.Fs } {
+    if !web_index_available(cfg) { return with_static_headers(http.Response.text(404, "Not Found")) }
+    let .Some(dir) = cfg.web_dir else { return with_static_headers(http.Response.text(404, "Not Found")) }
+    let options = http.FileOptions {
+        index: .None,
+        cache_control,
+        symlinks: .Forbid,
+        redirect_trailing_slash: false,
+        nosniff: true,
+    }
+    let response = http.serve_file(std.path.OsPath.from_str(dir), raw_path, req, options)
+    with_static_headers(move response)
+}
+
+fn serve_spa(cfg: Config, req: http.Request) -> http.Response needs { std.sys.Fs } {
+    serve_web(cfg, req, "/index.html", .Some("no-store"))
+}
+
+fn serve_assets(cfg: Config, req: http.Request) -> http.Response needs { std.sys.Fs } {
+    let raw = std.text.from_utf8_slice(req.path()) ?? { return with_static_headers(http.Response.text(404, "Not Found")) }
+    serve_web(cfg, req, raw, .Some("public, max-age=31536000, immutable"))
+}
+
+fn serve_openapi(cfg: Config, req: http.Request) -> http.Response needs { std.sys.Fs } {
+    serve_web(cfg, req, "/openapi.json", .Some("no-cache"))
+}
+
 fn health(mut s: Service) -> http.Response needs { std.sys.Fs, std.sys.Stdio } {
     match try s.db.query("SELECT 1") {
         .Ok(_) => http_json(200, "{\"status\":\"ok\"}"),
@@ -106,9 +151,9 @@ fn handle_request(mut s: Service, mut req: http.Request) -> http.Response needs 
     if id == 13 { return auth_login(mut s, req) }
     if id == 14 { return auth_logout(mut s, req) }
     if id == 9 { return health(mut s) }
-    if id == 10 { return docs_page() }
-    if id == 11 { return openapi_page() }
-    if id == 12 { return admin_page() }
+    if id == 10 || id == 12 || id == 15 { return serve_spa(s.cfg, req) }
+    if id == 11 { return serve_openapi(s.cfg, req) }
+    if id == 16 { return serve_assets(s.cfg, req) }
     if id >= 1 && id <= 7 { return handle_api(mut s, req, id) }
     if id == 8 {
         let code = req.param(0) ?? ""
@@ -158,6 +203,8 @@ layer App.Live(move state: std.sync.Mutex<Service>): http.App needs { std.sys.Fs
         b.add(.Get, "/admin", 12)?
         b.add(.Post, "/api/auth/login", 13)?
         b.add(.Post, "/api/auth/logout", 14)?
+        b.add(.Get, "/admin/*path", 15)?
+        b.add(.Get, "/assets/*path", 16)?
     }
     fn handle(mut req: http.Request) -> http.Response {
         std.sync.Mutex.with(state, |mut s| -> http.Response { handle_request(mut s, mut req) })

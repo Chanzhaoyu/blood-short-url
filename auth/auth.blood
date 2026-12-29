@@ -2,7 +2,7 @@ namespace blood_short_url
 
 struct Config {
     database_url: str, domain: str, host: str, port: u16, ttl: i64, capacity: u64, secret: str, production: bool,
-    admin_password: Option<str>,
+    admin_password: Option<str>, web_dir: Option<str>,
 }
 struct StartupError { msg: str }
 
@@ -80,13 +80,15 @@ fn settings_from(snap: config.Snapshot) -> Config fails { std.sys.IoError } {
         }
         .Some(raw_password)
     }
+    let raw_web_dir = (snap.get_str("WEB_DIR") ?? "").trim()
+    let web_dir: Option<str> = if raw_web_dir.is_empty() { .None } else { .Some(std.path.normalize(raw_web_dir)) }
     let domain = auth_domain(auth_env(snap, "DOMAIN", "http://localhost:$port"))
     if !valid_domain(domain) { fail std.sys.IoError { kind: .Denied, path: "DOMAIN" } }
     let database_url = (snap.get_str("DATABASE_URL") ?? "").trim()
     if database_url.is_empty() { fail std.sys.IoError { kind: .Denied, path: "DATABASE_URL" } }
     let ttl = std.num.max(0i64, auth_number(snap, "CACHE_TTL", 7200)?)
     let capacity = std.num.max(1i64, auth_number(snap, "CACHE_MAX_KEYS", 5000)?).to_u64()
-    Config { database_url, domain, host, port: port.to_u16(), ttl, capacity, secret, production, admin_password }
+    Config { database_url, domain, host, port: port.to_u16(), ttl, capacity, secret, production, admin_password, web_dir }
 }
 fn config_reason(err: std.sys.IoError) -> str {
     match err.path {
