@@ -1,3 +1,6 @@
+> [!WARNING]
+> 本项目处于早期 pre-alpha 阶段。API、配置、数据库结构和行为可能随时发生不兼容变更，尚未经过生产环境验证，请勿直接用于生产。
+
 # Blood Short URL
 
 用 **Blood** 编写的轻量短链 HTTP 服务：SQLite 持久化、进程内 LRU 缓存、公开短链跳转，以及受 `Secret-key` 保护的管理 API。
