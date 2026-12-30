@@ -5,7 +5,7 @@ entry = ""
 args = []
 
 [watch]
-delay = "200ms"
+delay = "50ms"
 exclude_dir = ["node_modules"]
 include_ext = []
 ignore = []
