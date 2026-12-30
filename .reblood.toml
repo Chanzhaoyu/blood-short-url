@@ -1,0 +1,15 @@
+tmp_dir = "tmp"
+
+[build]
+entry = ""
+args = []
+
+[watch]
+delay = "200ms"
+exclude_dir = ["node_modules"]
+include_ext = []
+ignore = []
+
+[log]
+verbose = false
+no_color = false
