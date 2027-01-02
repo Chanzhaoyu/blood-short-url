@@ -1,15 +1,23 @@
 tmp_dir = "tmp"
 
 [build]
+timeout = "0ms"
 entry = ""
 args = []
 
 [watch]
+loop_guard = true
 delay = "50ms"
 exclude_dir = ["node_modules"]
 include_ext = []
 ignore = []
 
+[run]
+stop_timeout = "2000ms"
+stop_signal = "SIGINT"
+env_file = ""
+
 [log]
 verbose = false
 no_color = false
+clear = false
