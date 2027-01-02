@@ -468,6 +468,9 @@ test "redirects record clicks and stats API returns aggregates" {
             assert second.status == 302
             let third = srv.call(http.TestReq.get("/stats1").header("X-Forwarded-For", "5.6.7.8").header("User-Agent", "UA-B"))
             assert third.status == 302
+            let head = srv.call(http.TestReq.head("/stats1"))
+            assert head.status == 302
+            assert head.header("Location") == .Some("https://example.com/stats")
             let missing = srv.get("/stats1/missing")
             assert missing.status == 404
 
@@ -498,6 +501,15 @@ test "redirects record clicks and stats API returns aggregates" {
             let stamp_value = first_clicked.get("clickedAt")?
             let stamp = stamp_value.as_str() ?? ""
             assert stamp.ends_with("Z")
+            let default_days = srv.call(http.TestReq.get("/api/url/stats1/stats").header("Secret-key", secret_for_test))
+            assert default_days.status == 200
+            let default_data = std.json.Value.parse(default_days.body_text()?)?.get("data")?
+            assert default_data.get("days")?.as_i64() == .Some(30)
+            assert default_data.get("total")?.as_i64() == .Some(3)
+            assert default_data.get("daily")?.len() == 30
+            let detail = srv.call(http.TestReq.get("/api/url/stats1/detail").header("Secret-key", secret_for_test))
+            assert detail.status == 200
+            assert std.json.Value.parse(detail.body_text()?)?.get("data")?.get("uniqueCode")?.as_str() == .Some("stats1")
         }
     }
 }
@@ -525,6 +537,40 @@ test "init creates missing Clicks table without losing links" {
         assert init_database(cfg)? == "/clicks-schema.db"
         let db3 = open_database(cfg)?
         bsqlite.Database.close(move db3)
+    }
+}
+
+test "router errors distinguish API envelopes from HTML responses" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        let cfg = Config {
+            database_url: "file:/errors.db", domain: "http://127.0.0.1:9031", host: "127.0.0.1",
+            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: false,
+            admin_password: .None, web_dir: .None,
+        }
+        let db = bsqlite.Database.open_rw("/errors.db")?
+        let init = try db_init(mut db, cfg, "/errors.db", false)
+        if init is .Err(e) {
+            bsqlite.Database.close(move db)
+            fail e
+        }
+        let state = std.sync.Mutex.new(Service { cfg, db: move db })
+        provide { App.Live(move state), http.Exchange.FromApp } {
+            let srv: http.TestServer = http.TestServer.new()?
+            let api_wrong_method = srv.call(http.TestReq.post("/api/url/page"))
+            assert api_wrong_method.status == 405
+            assert api_wrong_method.header("Allow") is .Some(_)
+            assert api_wrong_method.body_text()?.contains("METHOD_NOT_ALLOWED")
+            let public_wrong_method = srv.call(http.TestReq.post("/health"))
+            assert public_wrong_method.status == 405
+            assert public_wrong_method.header("Allow") is .Some(_)
+            let api_missing = srv.get("/api/unknown")
+            assert api_missing.status == 404
+            assert api_missing.body_text()?.contains("NOT_FOUND")
+            let page_missing = srv.get("/missing-code")
+            assert page_missing.status == 404
+            assert page_missing.body_text()?.contains("Not Found")
+            assert srv.call(http.TestReq.head("/")).status == 200
+        }
     }
 }
 

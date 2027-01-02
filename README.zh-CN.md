@@ -13,60 +13,27 @@
 | --- | --- |
 | ![管理后台](docs/screenshots/admin.png) | ![接口文档](docs/screenshots/docs.png) |
 
-管理后台支持短链管理、搜索筛选、批量操作、二维码、导入导出与点击统计。接口文档读取本地 `/openapi.json` 渲染，支持中英文切换，不依赖 CDN。
+管理后台支持短链管理、搜索筛选、批量操作、二维码、CSV/JSON 导入导出与点击统计。接口文档读取本地 `/openapi.json` 渲染，支持中英文切换，不依赖 CDN。
 
 ## 性能参考
 
-以下构建体积、运行资源和初始吞吐数据为历史本机回环测试（Apple Silicon arm64、macOS、Blood v0.0.26 release 构建），仅作量级参考，不代表生产 SLA。下文另列 Blood 0.0.30 的同机跳转对比测试。
+以下数据来自 Apple M1 / macOS 上的本机回环测试，使用 Blood 0.0.30 release 构建与隔离的本地数据库，仅作量级参考，不代表生产 SLA。
 
-### 构建产物
-
-| 项目 | 原始大小 | gzip | brotli |
-| --- | ---: | ---: | ---: |
-| 后端 release 二进制 | 5.58 MB | 2.85 MB | 2.09 MB |
-| 前端 `web/dist` 全部文件 | 716 KB | 220 KB | 192 KB |
-| 文档页按需 chunk `DocsPage-*.js` | 139 KB | 40.5 KB | — |
-
-- 启动到 `/health` 可响应约 16 ms。
-- `/docs` 仅加载本地 `DocsPage` chunk 与 `/openapi.json`（约 26 KB），不使用 Scalar。
-- `/` 由后端内嵌返回约 4.6 KB 的状态页，不依赖 `WEB_DIR`。
-
-### 运行时资源
-
-| 场景 | 结果 |
-| --- | ---: |
-| 空载 RSS / phys_footprint | 约 5.8 MiB / 1.6 MB |
-| 1000 条短链入缓存并产生点击后 | phys_footprint 稳定在约 24 MB |
-| SQLite 体积（1000 短链 + 1000 点击） | 约 291 KB（点击约 130–150 B/条） |
-
-### 吞吐与延迟
-
-| 接口 | 测试方式 | 结果 |
-| --- | --- | ---: |
-| `GET /health` | 顺序 | p50 ≈ 0.085 ms，约 9,200 req/s |
-| `GET /health` | `ab -c 20 -n 5000` | 约 29,000 req/s |
-| `GET /{uniqueCode}` | 顺序 1000 次 | p50 ≈ 19 ms，p95 ≈ 29 ms，约 49 req/s |
-| `GET /{uniqueCode}` | `ab -c 20 -n 500` | 约 51 req/s |
-| `POST /api/url/shorten` | 顺序 1000 次 | 约 22 ms/次，约 45 req/s |
-
-### Blood 0.0.30 跳转复测
-
-在 Apple M1 / macOS 上，使用相同 Blood 0.0.30 工具链的 release 构建和隔离的本地数据库，对比存储切换到 WAL、并在打开连接时一次性设置 `synchronous=NORMAL`（不在请求路径上切换 PRAGMA）前后的表现。每轮先 `init` 新库、创建一条短链、发送一次预热 GET，再执行 `ab -c 20 -n <N> http://127.0.0.1:<port>/<code>`。
+每轮跳转测试先 `init` 新库、创建一条短链、发送一次预热 GET，再执行 `ab -c 20 -n <N> http://127.0.0.1:<port>/<code>`。
 
 | 场景 | 每秒请求数 | p50 | p95 | p99 |
 | --- | ---: | ---: | ---: | ---: |
-| 优化前（`-n 1000`，DELETE 日志模式，FULL 同步） | 57.70 | 343 ms | 379 ms | 422 ms |
-| 优化后（`-n 1000`，WAL + NORMAL） | 18,513 | 1 ms | 2 ms | 2 ms |
-| 优化后（`-n 20000`） | 21,780 | 1 ms | 1 ms | 2 ms |
-| 优化后（`-n 100000`） | 20,357 | 1 ms | 1 ms | 2 ms |
+| `GET /{uniqueCode}`，`-n 1000` | 18,513 | 1 ms | 2 ms | 2 ms |
+| `GET /{uniqueCode}`，`-n 20000` | 21,780 | 1 ms | 1 ms | 2 ms |
+| `GET /{uniqueCode}`，`-n 100000` | 20,357 | 1 ms | 1 ms | 2 ms |
 
-同样 `-n 1000` 从 57.70 提升到 18,513 req/s（约 320 倍），持续压测稳定在 20,000 req/s 以上。每轮均为 0 失败请求；结束后点击数完整（`-n 100000` 对应 100,002 条：100,000 次跳转加预热和空闲后的一次校验 GET），`PRAGMA integrity_check` 返回 `ok`。使用自动短码的 `POST /api/url/shorten`（`ab -c 1 -n 1000`）从 55.24 提升到 5,490 req/s；ab 会把 HTTP 201 计为 "failed"，实际 100 / 1,000 条短链均已创建。以上为本机回环数据，不代表生产 SLA。
+每轮均为 0 失败请求；结束后点击数完整（`-n 100000` 对应 100,002 条：100,000 次跳转加预热和空闲后的一次校验 GET），`PRAGMA integrity_check` 返回 `ok`。使用自动短码的 `POST /api/url/shorten`（`ab -c 1 -n 1000`）达到 5,490 req/s；ab 会把 HTTP 201 计为 "failed"，实际 1,000 条短链均已创建。
 
-写入策略：单连接运行在 WAL 模式并使用 `synchronous=NORMAL`，提交不再逐次 fsync，检查点仍会同步日志。已提交事务在进程崩溃后不会丢失；断电或内核崩溃可能回滚最近的提交，但数据库保持一致。WAL 每次点击约增长 12 KB；`wal_autocheckpoint=16000`（约 64 MB）在持续写入时为其设上限，服务 100 ms 的 tick 在发现 WAL 大小不再变化后（写入停止约 100–200 ms）执行检查点并截断 WAL，把常规检查点移出请求路径。sidecar 文件与备份说明见[部署](#部署)一节。
+跳转使用 SQLite WAL 模式，并在打开连接时一次性配置 `synchronous=NORMAL`。持久性、WAL 与备份说明见[数据库存储与备份](#数据库存储与备份)。
 
 ## 快速开始
 
-需要 Blood 工具链（锁定 `v0.0.30`）、Clang、Node.js 22+ 与 pnpm。
+需要 Blood 0.0.30 工具链（在 `package.blood` 与 `package.lock` 中锁定）、Clang、Node.js 22+ 与 pnpm。
 
 ```sh
 # 后端（在仓库根目录执行；从当前目录读取 .env）
@@ -155,7 +122,7 @@ pm2 startup
 ### 数据库存储与备份
 
 - 启动与 `init` 会把数据库切换到 WAL 模式，并在连接上设置 `synchronous=NORMAL`。WAL sidecar 文件（`<db>-wal`、`<db>-shm`）与数据库同目录，因此该目录必须可写，且位于支持 WAL 共享内存的本地文件系统上；不支持网络文件系统。
-- 已提交写入在进程崩溃后不会丢失；断电或内核崩溃可能回滚最近的提交，但数据库保持一致。服务固定使用 `NORMAL`；若要求每次提交都落盘，需要把 `app.blood` 中 `configure_storage` 改为 `PRAGMA synchronous=FULL`（会恢复上文中被去掉的逐次 fsync）。
+- 已提交写入在进程崩溃后不会丢失；断电或内核崩溃可能回滚最近的提交，但数据库保持一致。服务固定使用 `NORMAL`；若要求每次提交都落盘，需要把 `app.blood` 中 `configure_storage` 改为 `PRAGMA synchronous=FULL`。
 - 服务运行期间复制或备份时，请将 `short-url.db`、`short-url.db-wal`、`short-url.db-shm` 一起复制，或使用 SQLite 感知的备份方式。正常关闭（`SIGINT`/`SIGTERM`）会完成检查点并移除 sidecar 文件，主库文件即完整。异常退出后请保留 sidecar 并重启服务（或用 SQLite 打开数据库）以回放 WAL，不要删除它们。
 - 写入停止后 WAL 会被自动检查点并截断；持续写入时由 `wal_autocheckpoint=16000` 页（约 64 MB）限制其大小。
 
@@ -163,17 +130,22 @@ pm2 startup
 
 - `GET /` — 后端直接返回的状态页；检查 SQLite，正常返回 200 `All systems operational`，异常返回 503 `Service unavailable`，不依赖 `WEB_DIR`。
 - `GET /health` — 公开 JSON 健康检查（`SELECT 1`）。
-- `GET /{uniqueCode}` — 公开 302 跳转；GET 请求记录点击。
+- `GET /{uniqueCode}` — 公开 302 跳转；GET 请求记录点击（HEAD 不记录）。
 - `POST /api/auth/login`、`POST /api/auth/logout` — 密码登录与 Bearer 令牌注销。
-- `/api/url/*` — 受保护的管理 API（创建、列表、详情、更新、删除、统计）。
-- `GET /admin`、`/admin/*`、`/docs` — 前端 SPA 路由；`WEB_DIR` 可用时提供 `GET /assets/*` 与 `GET /openapi.json`。
+- `GET /api/url/page` — 列表查询，支持筛选与分页。
+- `POST /api/url/shorten` — 创建短链。
+- `GET`、`PATCH`、`DELETE /api/url/{uniqueCode}` — 查询、更新或软删除短链。
+- `GET`、`PATCH /api/url/{uniqueCode}/detail` — 详情查询与更新别名。
+- `GET /api/url/{uniqueCode}/stats?days=7|30` — 点击统计（默认 30 天）。
+- `GET /admin`、`GET /admin/*`、`GET /docs` — `WEB_DIR/index.html` 存在时提供的前端 SPA 路由。
+- `GET /assets/*`、`GET /openapi.json` — 来自 `WEB_DIR` 的静态资源与 OpenAPI 文档。
 
-`/admin`、`/api`、`/assets`、`/docs`、`/health`、`/openapi.json` 为保留短码，不能用于创建短链。
+以下短码（不区分大小写）为保留字，不能用于创建短链：`admin`、`api`、`assets`、`docs`、`favicon.ico`、`favicon.png`、`health`、`openapi.json`、`robots.txt`、`sitemap.xml`、`theme.js`。
 
 ## 项目结构
 
 ```text
-app.blood              # 路由、请求处理、鉴权、静态托管、SQLite 初始化
+app.blood              # 路由、请求处理、鉴权、静态托管、SQLite 初始化、WAL 策略
 auth/                  # .env 配置、Secret-key 校验、内存会话与限流
 home/                  # 后端返回的状态页 HTML/CSS
 url/                   # 缓存、短链、筛选、模型、点击统计

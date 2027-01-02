@@ -9,6 +9,8 @@ test "API key comparison and production secret validation" {
     assert weak("replace-with-a-long-random-secret", 16)
     assert weak("replace_with_secret", 16)
     assert serve_address("127.0.0.1") == .Some(2130706433)
+    assert serve_address("localhost") == .Some(2130706433)
+    assert serve_address("0.0.0.0") == .Some(0)
     assert serve_address("10.0.0.2") == .Some(167772162)
     assert serve_address("999.1.1.1").is_none()
 }
@@ -23,12 +25,16 @@ test "config rejects malformed values, missing database url and unsupported host
         "PORT=9040\nSECRET_KEY=0123456789abcdef\n",
         "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nHOST=::1\n",
         "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nHOST=999.1.1.1\n",
+        "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nHOST=0.0.0.0\n",
         "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nDOMAIN=https://example.com/base\n",
+        "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nDOMAIN=https://user@example.com\n",
+        "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nDOMAIN=https://example.com/?q=1\n",
         "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nPORT=0\n",
         "DATABASE_URL=file:/tmp/test.db\n",
         "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcde\n",
         "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=CHANGE_ME\n",
         "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=replace-with-a-long-random-secret\n",
+        "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nADMIN_PASSWORD=0123456789abcdef\n",
         "NODE_ENV=production\nDATABASE_URL=file:/tmp/test.db\nSECRET_KEY=replace-with-a-long-random-secret\n",
     ]
     for content in cases {
@@ -57,6 +63,17 @@ test "dotenv settings parse values and fall back to defaults" {
         .with_dotenv_str("DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nWEB_DIR=./web/dist/\n", ".env")
     let cfg3 = settings_from(with_web.finish()?)?
     assert cfg3.web_dir == .Some("web/dist")
+    let defaults = config.Loader.new()
+        .with_dotenv_str("DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\n", ".env")
+    let cfg4 = settings_from(defaults.finish()?)?
+    assert cfg4.ttl == 7200
+    assert cfg4.capacity == 5000
+    assert !cfg4.production
+    let production = config.Loader.new()
+        .with_dotenv_str("NODE_ENV=production\nDATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nHOST=0.0.0.0\n", ".env")
+    let cfg5 = settings_from(production.finish()?)?
+    assert cfg5.production
+    assert cfg5.host == "0.0.0.0"
 }
 
 test "admin password must be strong and distinct from secret" {

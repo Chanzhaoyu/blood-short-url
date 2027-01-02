@@ -19,7 +19,7 @@
   4. 业务失败用 `ApiError { status, code, msg }`，由 `handle_api` 统一转成 JSON 错误信封；未知错误记录 stderr 并返回 500。
   5. `GET /{uniqueCode}` 先查 `Cache`，未命中再查 SQLite；有效则对 GET 记录点击（来源域名与访问者哈希，HEAD 不计）并返回 ASCII `Location` 的 302，否则返回极简 HTML 404。
   6. `GET /health` 不鉴权，对 SQLite 执行 `SELECT 1`；成功返回 200 JSON，失败记录 stderr 并返回 503 JSON。
-  7. `GET /` 由后端直接返回极简 HTML 状态页（显示英文状态“All systems operational”，不依赖 `WEB_DIR`）；`GET /admin`、`/admin/*`、`/docs` 在 `WEB_DIR/index.html` 存在时返回 `index.html`（`Cache-Control: no-store`）；`GET /assets/*` 返回带哈希静态资源（一年 `immutable`）；`GET /openapi.json` 返回 `WEB_DIR/openapi.json`；否则这些路径返回 404。
+  7. `GET /` 由后端直接返回状态页（检查 SQLite，正常显示英文“All systems operational”并返回 200，异常显示“Service unavailable”并返回 503，不依赖 `WEB_DIR`）；`GET /admin`、`/admin/*`、`/docs` 在 `WEB_DIR/index.html` 存在时返回 `index.html`（`Cache-Control: no-store`）；`GET /assets/*` 返回带哈希静态资源（一年 `immutable`）；`GET /openapi.json` 返回 `WEB_DIR/openapi.json`；否则这些路径返回 404。
   8. 静态文件使用 `http.serve_file` 与 `SymlinkPolicy.Forbid`：拒绝目录穿越与软链接逃逸；响应附加 CSP、`X-Content-Type-Options: nosniff` 与 `Referrer-Policy: no-referrer`。
 - 写操作：`create_link` 绑定参数插入并回读；`apply_patch` 参数化更新并清缓存，调用方回读最新记录；`delete_link` 软删除并清缓存。`shortUrl` 始终由当前 `DOMAIN` 与短码拼接，不存入数据库。
 - 列表流程：`query_filter` 构建带绑定参数的 `WHERE`，`page_links` 执行计数与分页查询。
@@ -37,7 +37,7 @@ Blood 包根目录即仓库根目录，内部子目录保持命名空间 `blood_
   - `web/public/openapi.json`：接口文档来源与类型生成输入；与后端路由的契约由 `blood test` 校验。
   - `web/src/types/api.ts`：由 `pnpm gen:api` 生成，不要手改。
   - 页面：`/admin/login`、`/admin`、`/docs`；令牌仅存 `sessionStorage`，收到 401 返回登录页；管理后台、登录页和文档页支持中英文切换（偏好存 `localStorage`）。
-  - `/docs` 读取 `/openapi.json`，使用现有 UI 组件与 react-markdown 本地渲染（含侧边导航、参数/请求体/响应/结构展示），不加载 Scalar、不走 CDN，UI 与文档内容支持中英文切换。
+  - `/docs` 读取 `/openapi.json`，使用现有 UI 组件与 react-markdown 本地渲染（含侧边导航、参数/请求体/响应/结构展示），不走 CDN，UI 与文档内容支持中英文切换。
   - 页面路由与编辑、二维码、统计、导入、按时间删除弹窗按需加载；Lucide 图标使用单图标子路径导入。
 - 测试文件：与源文件同目录的 `*_tests.blood`，`blood build` 自动跳过，`blood test` 自动发现。
 - `.env.example`：配置模板；本地 `.env` 被忽略。
@@ -121,19 +121,19 @@ pnpm dev                                         # Vite 开发服务器，代理
 - WAL 依赖数据库目录可写且位于支持共享内存 sidecar 的本地文件系统（不支持网络文件系统）。sidecar 为 `<db>-wal` 与 `<db>-shm`；正常关闭会检查点并移除 sidecar，异常退出后必须保留 sidecar 以便重启回放；运行期间备份需将主库与 sidecar 一起复制或使用 SQLite 感知的备份。
 - 任何环境启动都要求 `SECRET_KEY` 非空、至少 16 位且不是弱值或占位值。
 - `NODE_ENV=production`：`DATABASE_URL` 必须为绝对路径、文件已存在、为普通文件且硬链接数为 1；拒绝缺少 `Urls` 或 `Clicks` 表的库；新环境先运行 `init` 再启动。
-- `HOST` 非生产仅允许 IPv4 回环地址（`127.0.0.1` / `localhost`）；绑定解析支持 IPv4 与 `localhost`，不支持 IPv6。
+- `HOST` 非生产仅允许 IPv4 回环地址（`127.0.0.1` / `localhost`），生产允许受支持的 IPv4（如 `0.0.0.0`）或 `localhost`；绑定解析支持 IPv4 与 `localhost`，不支持 IPv6。
 - 静态托管使用 `http.serve_file` 与 `SymlinkPolicy.Forbid`；`index.html` 不缓存，`/assets/*` 长缓存，`/openapi.json` 使用 `no-cache`。
 - 日志通过 `std.sys.Stdio.eprintln` 输出到 stderr：启动地址、配置错误、500 内部错误；不输出密码、令牌或密钥值。
 
 ## 测试与质量保障
 
 - 测试为同命名空间 `*_tests.blood` 中的 Blood `test "..."`，由 `blood test` 自动发现并运行。
-- 当前 26 个测试：
-  - `app_tests.blood`：`GET /health`；`init` 幂等建库、生产启动、WAL/`synchronous=NORMAL`/`wal_autocheckpoint` 配置与重开保持、启动诊断（校验失败不切换 journal mode）、自动创建父目录；密码登录成功与登出、Bearer/Secret-key 两种鉴权、无效密码/限流/过期、未配置密码时登录关闭；`WEB_DIR` 静态托管与安全头/缓存头、缺失目录或 `index.html` 返回 404、目录穿越与软链接逃逸拒绝；点击记录与统计聚合、统计接口鉴权/参数/404、`Clicks` 表缺失时生产启动失败及 `init` 补建；WAL 空闲检查点（大小增长时不截断、连续两次不变后截断为 0 且数据完整）；OpenAPI 契约（路径、方法、数量、两种鉴权与主要响应字段）。
-  - `auth/auth_tests.blood`：密钥比较、弱密钥/占位值判定、域名归一化；`.env` 解析与默认值、`ADMIN_PASSWORD` 与 `WEB_DIR`；非法配置值与错误诊断；`ADMIN_PASSWORD` 强度与不得等于 `SECRET_KEY`；会话数量上限/过期清理；登录失败限流窗口与成功重置。
+- 当前 27 个测试：
+  - `app_tests.blood`：`GET /health`；`init` 幂等建库、生产启动、WAL/`synchronous=NORMAL`/`wal_autocheckpoint` 配置与重开保持、启动诊断（校验失败不切换 journal mode）、自动创建父目录；密码登录成功与登出、Bearer/Secret-key 两种鉴权、无效密码/限流/过期、未配置密码时登录关闭；`WEB_DIR` 静态托管与安全头/缓存头、缺失目录或 `index.html` 返回 404、目录穿越与软链接逃逸拒绝；点击记录与统计聚合、HEAD 不记点击、统计默认 30 天、详情别名、统计接口鉴权/参数/404、`Clicks` 表缺失时生产启动失败及 `init` 补建；API 与页面错误响应（405/404、`Allow` 头、JSON 信封与 HTML）；WAL 空闲检查点（大小增长时不截断、连续两次不变后截断为 0 且数据完整）；OpenAPI 契约（路径、方法、数量、两种鉴权与主要响应字段）。
+  - `auth/auth_tests.blood`：密钥比较、弱密钥/占位值判定、域名归一化；`.env` 解析与默认值（含 `CACHE_TTL`/`CACHE_MAX_KEYS`）、`ADMIN_PASSWORD`、`WEB_DIR` 与生产 `HOST=0.0.0.0`；非法配置值与错误诊断；`ADMIN_PASSWORD` 强度与不得等于 `SECRET_KEY`；会话数量上限/过期清理；登录失败限流窗口与成功重置。
   - `url/filters_tests.blood`：日期范围校验、字面搜索 SQL 结构与绑定参数数量、超大 `limit` 收敛、0 基 `offset` 边界。
   - `url/links_tests.blood`：LRU 刷新顺序与 TTL 到期边界；SQLite 创建、重复短码、启停、过期、软删除、缓存失效、自动短码与列表查询；旧数据 Unicode URL 跳转规范化。
-  - `url/model_tests.blood`：ISO 时间边界、非法日期、UTF-16 长度、URL 控制字符拒绝、Unicode URL 规范化与 Punycode、现有 `%XX` 保留、文本日期读取拒绝、保留短码 `health`/`docs`/`openapi.json`/`admin` 拒绝。
+  - `url/model_tests.blood`：ISO 时间边界、非法日期、UTF-16 长度、URL 控制字符拒绝、Unicode URL 规范化与 Punycode、现有 `%XX` 保留、文本日期读取拒绝、全部保留短码（不区分大小写）拒绝与普通自定义短码接受。
 - 需要 SQLite 的测试使用 `std.sys.MemFs` 或临时目录；时间/随机使用确定性测试服务。
 - 契约测试读取 `web/public/openapi.json`，装载 `register_routes` 编译后的路由，逐路由比较 OpenAPI 路径与允许方法（忽略隐式 `HEAD`），并核对路径总数和主要响应字段；修改路由、状态码或响应结构时同步更新 OpenAPI 并通过测试。
 - 前端在 `web/` 执行 `pnpm typecheck` 与 `pnpm build`；所有资源本地打包，不使用 CDN。

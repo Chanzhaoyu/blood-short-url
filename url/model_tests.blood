@@ -11,9 +11,15 @@ test "HTTP dates retain calendar boundaries and UTF16 limits" {
     assert (try target_url(ctl_obj)).is_err()
     let legacy_date = bsqlite.OwnedVal.text("2026-01-01T00:00:00Z")
     assert (try stored_ms(legacy_date)).is_err()
-    let health_code = std.json.Value.parse("{\"uniqueCode\":\"health\"}")?
-    assert (try custom_code(health_code)).is_err()
-    assert reserved("openapi.json") && reserved("docs") && reserved("admin")
+    let reserved_codes = ["admin", "api", "assets", "docs", "favicon.ico", "favicon.png", "health", "openapi.json", "robots.txt", "sitemap.xml", "theme.js"]
+    for code in reserved_codes {
+        assert reserved(code)
+        assert reserved(std.text.ascii_upper_str(code))
+        let obj = std.json.Value.parse("{\"uniqueCode\":\"${code}\"}")?
+        assert (try custom_code(obj)).is_err()
+    }
+    let allowed_code = std.json.Value.parse("{\"uniqueCode\":\"release-1\"}")?
+    assert custom_code(allowed_code)? == "release-1"
 }
 
 test "URLs are canonicalized to ASCII with punycode and existing escapes preserved" {
