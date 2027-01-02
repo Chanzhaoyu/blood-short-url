@@ -17,7 +17,7 @@ The admin console supports link management, search and filtering, bulk actions, 
 
 ## Performance
 
-Local loopback measurements (Apple Silicon arm64, macOS, Blood v0.0.26 release build). These are order-of-magnitude references, not a production SLA.
+The build-size, runtime-resource, and initial throughput figures below are historical local loopback measurements (Apple Silicon arm64, macOS, Blood v0.0.26 release build). They are order-of-magnitude references, not a production SLA. A comparable Blood 0.0.30 redirect benchmark is recorded below.
 
 ### Build size
 
@@ -49,7 +49,20 @@ Local loopback measurements (Apple Silicon arm64, macOS, Blood v0.0.26 release b
 | `GET /{uniqueCode}` | `ab -c 20 -n 500` | ~51 req/s |
 | `POST /api/url/shorten` | sequential, 1000 requests | ~22 ms/request, ~45 req/s |
 
-Each redirect records a click synchronously in SQLite; on this machine `fsync` takes ~20 ms and blocks the single-threaded event loop, so redirect throughput is ~50 req/s. Read paths are sub-millisecond. For high-concurrency redirects, consider async/batched click recording or SQLite write tuning.
+### Blood 0.0.30 redirect re-measurement
+
+On Apple M1 / macOS, release builds of the same Blood 0.0.30 toolchain with an isolated local database were benchmarked before and after switching storage to WAL with `synchronous=NORMAL` set once at connection open (no per-request pragmas). Each run `init`s a fresh database, creates one link, sends one warm-up GET, then runs `ab -c 20 -n <N> http://127.0.0.1:<port>/<code>`.
+
+| Scenario | Requests/sec | p50 | p95 | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| Before (`-n 1000`, DELETE journal, FULL sync) | 57.70 | 343 ms | 379 ms | 422 ms |
+| After (`-n 1000`, WAL + NORMAL) | 18,513 | 1 ms | 2 ms | 2 ms |
+| After (`-n 20000`) | 21,780 | 1 ms | 1 ms | 2 ms |
+| After (`-n 100000`) | 20,357 | 1 ms | 1 ms | 2 ms |
+
+The same `-n 1000` run went from 57.70 to 18,513 req/s (~320x), and sustained runs stay above 20,000 req/s. Every run finished with 0 failed requests; all clicks were present afterwards (100,002 rows for `-n 100000`: 100,000 redirects plus the warm-up and one post-idle check GET) and `PRAGMA integrity_check` returned `ok`. `POST /api/url/shorten` with auto-generated codes (`ab -c 1 -n 1000`) improved from 55.24 to 5,490 req/s; ab counts HTTP 201 as "failed", all 100 / 1,000 links were created. These are local loopback numbers, not a production SLA.
+
+Write-path policy: the single connection runs in WAL mode with `synchronous=NORMAL`, so commits do not fsync on every request; bsqlite still syncs the log at checkpoints. Committed transactions survive a process crash, but a power loss or kernel crash can roll back the most recent commits; the database stays consistent. The WAL grows about 12 KB per click. `wal_autocheckpoint=16000` (~64 MB) bounds it under sustained load, and the server's 100 ms tick checkpoints and truncates the WAL once its size stops changing (about 100–200 ms after writes pause), keeping routine checkpoints off the request path. See [Deployment](#deployment) for sidecar and backup notes.
 
 ## Quick Start
 
@@ -138,6 +151,13 @@ pm2 startup
 ```
 
 Useful commands: `pm2 logs short-url`, `pm2 restart short-url`, `pm2 stop short-url`. Replace both the binary and frontend directory together when upgrading or rolling back.
+
+### Database storage and backups
+
+- Startup and `init` switch the database to WAL mode with `synchronous=NORMAL` on the connection. WAL sidecar files (`<db>-wal`, `<db>-shm`) live next to the database, so the directory must be writable and on a local filesystem that supports WAL shared memory; network filesystems are not supported.
+- Committed writes survive a process crash. A power loss or kernel crash can roll back the most recent commits, but the database stays consistent. The service always configures `NORMAL`; if every commit must be disk-synced, change `configure_storage` in `app.blood` to `PRAGMA synchronous=FULL` (restoring the per-commit fsync removed by the benchmark above).
+- While the service runs, copy or back up `short-url.db`, `short-url.db-wal` and `short-url.db-shm` together, or use a SQLite-aware backup. After a clean shutdown (`SIGINT`/`SIGTERM`) the WAL is checkpointed, the sidecars are removed, and the main file is complete. After an unclean exit keep the sidecars and restart the service (or open the database with SQLite) so the WAL is replayed instead of deleted.
+- The WAL is checkpointed and truncated automatically after writes pause; under continuous load it is bounded by `wal_autocheckpoint=16000` pages (~64 MB).
 
 ## Routes
 

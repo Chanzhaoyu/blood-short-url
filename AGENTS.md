@@ -11,7 +11,7 @@
 - 单进程 HTTP 服务：`app.blood` 通过 `register_routes` 注册路由，`App.Live` 通过 `http.serve_on_signals` 监听，收到 `SIGINT`/`SIGTERM` 后优雅退出。
 - 配置加载：`load_config` 用 `config.Loader` 读取当前目录 `.env`，`settings_from` 校验并构造 `Config`（含 `database_url`、可选 `admin_password` 与 `web_dir`）；配置、初始化或启动错误统一返回 `StartupError { msg }`，由 `main` 写到 stderr 并以非零状态退出，不输出密钥或密码。
 - 命令行：`main` 返回退出码；无参数启动服务，`init` 子命令校验配置并幂等创建数据库、`Urls`/`Clicks` 表与索引。
-- 共享状态：启动时创建 `Service { cfg, db, cache, sessions }`，放入 `Mutex<Service>` 并由 `App.Live` 持有；单线程事件循环下每个请求通过 `Mutex.with` 访问数据库、缓存与会话。`release_state` 在退出时关闭 SQLite。
+- 共享状态：启动时创建 `Service { cfg, db, cache, sessions }`，放入 `Mutex<Service>` 并由 `App.Live` 持有；单线程事件循环下每个请求通过 `Mutex.with` 访问数据库、缓存与会话。`release_state` 在退出时关闭 SQLite（WAL 关闭时完成检查点并移除 sidecar）。数据库连接在打开时由 `configure_storage` 一次性设为 WAL + `synchronous=NORMAL` + `wal_autocheckpoint=16000`；`serve` 的 100 ms `on_tick` 在 WAL 大小连续两次不变时执行空闲检查点并截断 WAL。
 - 请求流程：
   1. `handle_request` 按路由 ID 分派（1–17）。
   2. `POST /api/auth/login`、`POST /api/auth/logout` 由 `auth_login` / `auth_logout` 处理；登录公开，登出需要 Bearer 令牌。
@@ -29,7 +29,7 @@
 
 Blood 包根目录即仓库根目录，内部子目录保持命名空间 `blood_short_url`，无需额外 `package.blood`。
 
-- `app.blood`：入口、路由注册（`register_routes`）、请求分派、登录/登出、启动、SQLite 初始化与静态托管。
+- `app.blood`：入口、路由注册（`register_routes`）、请求分派、登录/登出、启动、SQLite 初始化与存储策略（WAL/空闲检查点）及静态托管。
 - `auth/`：`.env` 配置加载、域名归一化与 `Secret-key` 比较（`auth.blood`）；内存会话与登录失败限流（`session.blood`）；配置测试（`auth_tests.blood`）。
 - `home/`：首页状态页 HTML/CSS（`home.blood`，`HOME_HTML` 常量，独立于前端构建与 `WEB_DIR`）。
 - `url/`：缓存与短链读写（`links.blood`）、列表筛选（`filters.blood`）、模型与校验（`model.blood`）、点击记录与统计（`stats.blood`）及对应测试。
@@ -75,7 +75,7 @@ pnpm dev                                         # Vite 开发服务器，代理
 - **命名**：文件与函数用 `snake_case`；类型如 `Config`、`Service`、`Link`、`ApiError`、`Sessions`、`LinkStats` 用 `PascalCase`；辅助函数用清晰动作名（`create_link`、`find_link`、`patch_values`、`query_filter`、`register_routes`、`link_stats`）。
 - **Blood 语法**：局部变量默认可变，不写 `let mut`；模式匹配用 `if value is .Some(x)`，失败传播用 `?` / `??`；`needs { ... }` 必须写在 `fails { ... }` 前；闭包和 `defer` 注意所有权，线性资源用 `move` 消费；不写尾随分号。
 - **错误处理**：业务校验在 `model.blood` 返回 `ApiError`，不要直接拼错误 JSON；使用 `invalid`、`bad_field`、`missing`、`internal`。成功响应用 `success` / `http_json`，失败响应用 `error`；结构化响应用 `@derive(std.Json)`。启动/初始化错误用 `StartupError { msg }`，必须指明配置项、数据库路径或缺表，不包含密钥或密码值。
-- **数据库**：只用 `bsqlite` 参数绑定（`?` + `bsqlite.OwnedVal`），禁止把外部输入拼进 SQL；SQL 片段只拼接代码内常量。时间列统一存毫秒整数，读取只接受整数毫秒；插入/更新显式传时间，不依赖 SQLite 默认时钟。
+- **数据库**：只用 `bsqlite` 参数绑定（`?` + `bsqlite.OwnedVal`），禁止把外部输入拼进 SQL；SQL 片段只拼接代码内常量。时间列统一存毫秒整数，读取只接受整数毫秒；插入/更新显式传时间，不依赖 SQLite 默认时钟。WAL/同步级别只在连接打开时配置一次（`configure_storage`），不要在请求路径中切换 PRAGMA；空闲检查点用 `PRAGMA wal_checkpoint(TRUNCATE)`。
 - **校验**：字符串长度按 UTF-16 单元 `units` 计算；URL 仅允许 HTTP(S)，≤8192，`normalize_url` 用 `std.url.parse` 规范化为 ASCII（中文域名转 Punycode，路径/查询/片段 UTF-8 百分号编码，已有 `%XX` 保留），写库与跳转旧数据都经此处理；备注 ≤2000，扩展信息 ≤10000；自定义短码 3–32 位字母数字 `_` `-`，保留字与重复码拒绝；自动短码为 6 位 Base62 拒绝采样。
 - **缓存**：`Cache` 用 `std.OrderedMap` 实现 LRU，命中先移除再插入刷新顺序；按 `uniqueCode` 失效。写入路径必须清对应缓存。`CACHE_TTL` 单位为秒，`0` 不设默认 TTL；短链到期时间会限制缓存有效期。
 - **筛选与分页**：日期过滤左闭右开；`q` 用 `instr(lower(...), lower(?))` 字面搜索，不拼 LIKE 通配符；`page` 为 1 基并优先于 0 基 `offset`，`limit` 1–100；查询串编码非法返回 400 `INVALID_QUERY`。
@@ -92,7 +92,7 @@ pnpm dev                                         # Vite 开发服务器，代理
 |---|---|
 | `package.blood` | 包元数据（应用包名 `blood-short-url`）、入口 `blood_short_url.main`、依赖与能力授权 |
 | `package.lock` | 锁定 Blood 依赖版本与提交 |
-| `app.blood` | 路由、请求分派、登录/登出、静态托管、服务启动、SQLite 初始化与打开策略 |
+| `app.blood` | 路由、请求分派、登录/登出、静态托管、服务启动、SQLite 初始化、打开策略与 WAL/空闲检查点配置 |
 | `home/home.blood` | 后端直接返回的英文首页状态页 HTML/CSS |
 | `auth/auth.blood` | `.env` 配置加载、域名归一化、`Secret-key` 比较 |
 | `auth/session.blood` | 会话令牌存储、过期清理、数量上限与登录失败限流 |
@@ -116,6 +116,9 @@ pnpm dev                                         # Vite 开发服务器，代理
 - `init` 子命令：任意环境可按 `.env` 创建 SQLite 文件、`Urls`/`Clicks` 表与索引，并自动创建缺失父目录；可重复执行，不覆盖已有数据，已有表缺少所需列时失败。`.env.example` 使用 `file:./data/short-url.db` 与 `WEB_DIR=./web/dist`，`data/` 已忽略；生产示例使用 `/var/lib/short-url/short-url.db` 与 `/usr/local/share/short-url/web`。
 - 非生产环境首次启动：`DATABASE_URL` 指向的文件不存在时自动创建 SQLite 文件、`Urls`/`Clicks` 表与索引。
 - 已有数据库文件必须为普通文件且硬链接数为 1；仅支持当前第一版 schema（`Urls` 与 `Clicks`），不执行迁移或补建索引；表缺少所需列时启动失败。
+- 存储策略（`configure_storage`，在 schema 校验通过后执行，校验失败不会改动 journal mode）：`PRAGMA journal_mode=WAL`、`PRAGMA synchronous=NORMAL`、`PRAGMA wal_autocheckpoint=16000`（约 64 MB，`bsqlite` 每 16 K 帧触发一次非阻塞检查点）。单连接、请求路径中不再切换 PRAGMA。WAL + NORMAL：进程崩溃不丢已提交事务；断电或内核崩溃可能回滚最近提交，数据库保持一致；检查点仍同步日志。
+- 空闲检查点：`serve` 的 `on_tick`（每 100 ms）用 `idle_wal_checkpoint` 比较 `-wal` 文件大小，连续两次相同且非零（写入已停止约 100–200 ms）时用短生命周期的 `bsqlite.Database.open_rw_trusted` 执行 `PRAGMA wal_checkpoint(TRUNCATE)`，把 WAL 截断为 0 字节；持续写入由 `wal_autocheckpoint` 兜底，避免触及 bsqlite 的 WAL 帧上限。`on_tick` 运行在事件循环中、请求之间，不能访问 `Mutex<Service>`。
+- WAL 依赖数据库目录可写且位于支持共享内存 sidecar 的本地文件系统（不支持网络文件系统）。sidecar 为 `<db>-wal` 与 `<db>-shm`；正常关闭会检查点并移除 sidecar，异常退出后必须保留 sidecar 以便重启回放；运行期间备份需将主库与 sidecar 一起复制或使用 SQLite 感知的备份。
 - 任何环境启动都要求 `SECRET_KEY` 非空、至少 16 位且不是弱值或占位值。
 - `NODE_ENV=production`：`DATABASE_URL` 必须为绝对路径、文件已存在、为普通文件且硬链接数为 1；拒绝缺少 `Urls` 或 `Clicks` 表的库；新环境先运行 `init` 再启动。
 - `HOST` 非生产仅允许 IPv4 回环地址（`127.0.0.1` / `localhost`）；绑定解析支持 IPv4 与 `localhost`，不支持 IPv6。
@@ -125,8 +128,8 @@ pnpm dev                                         # Vite 开发服务器，代理
 ## 测试与质量保障
 
 - 测试为同命名空间 `*_tests.blood` 中的 Blood `test "..."`，由 `blood test` 自动发现并运行。
-- 当前 25 个测试：
-  - `app_tests.blood`：`GET /health`；`init` 幂等建库、生产启动、启动诊断、自动创建父目录；密码登录成功与登出、Bearer/Secret-key 两种鉴权、无效密码/限流/过期、未配置密码时登录关闭；`WEB_DIR` 静态托管与安全头/缓存头、缺失目录或 `index.html` 返回 404、目录穿越与软链接逃逸拒绝；点击记录与统计聚合、统计接口鉴权/参数/404、`Clicks` 表缺失时生产启动失败及 `init` 补建；OpenAPI 契约（路径、方法、数量、两种鉴权与主要响应字段）。
+- 当前 26 个测试：
+  - `app_tests.blood`：`GET /health`；`init` 幂等建库、生产启动、WAL/`synchronous=NORMAL`/`wal_autocheckpoint` 配置与重开保持、启动诊断（校验失败不切换 journal mode）、自动创建父目录；密码登录成功与登出、Bearer/Secret-key 两种鉴权、无效密码/限流/过期、未配置密码时登录关闭；`WEB_DIR` 静态托管与安全头/缓存头、缺失目录或 `index.html` 返回 404、目录穿越与软链接逃逸拒绝；点击记录与统计聚合、统计接口鉴权/参数/404、`Clicks` 表缺失时生产启动失败及 `init` 补建；WAL 空闲检查点（大小增长时不截断、连续两次不变后截断为 0 且数据完整）；OpenAPI 契约（路径、方法、数量、两种鉴权与主要响应字段）。
   - `auth/auth_tests.blood`：密钥比较、弱密钥/占位值判定、域名归一化；`.env` 解析与默认值、`ADMIN_PASSWORD` 与 `WEB_DIR`；非法配置值与错误诊断；`ADMIN_PASSWORD` 强度与不得等于 `SECRET_KEY`；会话数量上限/过期清理；登录失败限流窗口与成功重置。
   - `url/filters_tests.blood`：日期范围校验、字面搜索 SQL 结构与绑定参数数量、超大 `limit` 收敛、0 基 `offset` 边界。
   - `url/links_tests.blood`：LRU 刷新顺序与 TTL 到期边界；SQLite 创建、重复短码、启停、过期、软删除、缓存失效、自动短码与列表查询；旧数据 Unicode URL 跳转规范化。

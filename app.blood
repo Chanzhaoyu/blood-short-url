@@ -299,6 +299,34 @@ fn db_init(mut db: bsqlite.Database, cfg: Config, resolved: str, allow_create: b
             .Err(e) => fail StartupError { msg: "cannot create Clicks index in ${resolved}: ${std.text.show(e)}" },
         }
     }
+    configure_storage(mut db, resolved)?
+}
+
+// WAL + synchronous=NORMAL: commits survive process crashes; a power loss or
+// kernel crash may roll back the most recent commits, but the database stays
+// consistent. Checkpoints still sync the log. Applied only after schema checks
+// so a rejected database is not modified.
+fn configure_storage(mut db: bsqlite.Database, resolved: str) -> () needs { std.sys.Fs } fails { StartupError } {
+    match try db.query("PRAGMA journal_mode=WAL") {
+        .Ok(rows) => {
+            if rows.rows.is_empty() || rows.rows[0].vals[0].as_str() != .Some("wal") {
+                fail StartupError { msg: "cannot enable WAL mode for database ${resolved}" }
+            }
+        }
+        .Err(e) => fail StartupError { msg: "cannot enable WAL mode for database ${resolved}: ${std.text.show(e)}" },
+    }
+    match try db.exec("PRAGMA synchronous=NORMAL") {
+        .Ok(_) => {},
+        .Err(e) => fail StartupError { msg: "cannot configure synchronous mode for database ${resolved}: ${std.text.show(e)}" },
+    }
+    // Upper bound for the WAL under sustained write load (the log grows about
+    // 12 KB per click). Idle checkpoints below keep it far below this cap when
+    // traffic pauses; reachable under continuous load so commits never hit the
+    // WAL frame limit.
+    match try db.exec("PRAGMA wal_autocheckpoint=16000") {
+        .Ok(_) => {},
+        .Err(e) => fail StartupError { msg: "cannot configure WAL autocheckpoint for database ${resolved}: ${std.text.show(e)}" },
+    }
 }
 
 fn database_path(cfg: Config) -> str fails { StartupError } {
@@ -362,6 +390,39 @@ fn init_database(cfg: Config) -> str needs { std.sys.Fs } fails { StartupError }
     resolved
 }
 
+fn wal_file_size(path: str) -> u64 needs { std.sys.Fs } {
+    match try std.sys.Fs.lstat(path) {
+        .Ok(meta) => meta.len,
+        .Err(_) => 0u64,
+    }
+}
+
+// Runs on the server's 100 ms tick, between requests. Two consecutive ticks
+// that observe the same non-empty WAL size mean no write happened in between,
+// so the log is checkpointed and truncated off the request path. The writer
+// connection is idle between requests; a short-lived trusted connection (the
+// path was validated at startup) performs the checkpoint.
+fn idle_wal_checkpoint(wal_path: str, resolved: str, mut last_size: std.sync.Atomic<u64>) needs { std.sys.Fs, std.sys.Stdio } {
+    let size = wal_file_size(wal_path)
+    let previous = last_size.load(std.sync.Ordering.Relaxed)
+    last_size.store(size, std.sync.Ordering.Relaxed)
+    if size == 0u64 || size != previous { return }
+    let db = match try bsqlite.Database.open_rw_trusted(resolved) {
+        .Ok(db) => db,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("Idle WAL checkpoint skipped: ${std.text.show(e)}")
+            last_size.store(0u64, std.sync.Ordering.Relaxed)
+            return
+        },
+    }
+    match try db.exec("PRAGMA wal_checkpoint(TRUNCATE)") {
+        .Ok(_) => {},
+        .Err(e) => std.sys.Stdio.eprintln("Idle WAL checkpoint failed: ${std.text.show(e)}"),
+    }
+    bsqlite.Database.close(move db)
+    last_size.store(0u64, std.sync.Ordering.Relaxed)
+}
+
 fn serve(move cfg: Config) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Stdio } {
     let host = cfg.host.clone()
     let port = cfg.port
@@ -385,6 +446,13 @@ fn serve(move cfg: Config) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Poll, 
         },
     }
     defer { signals.close() ?? () }
+    let resolved = match try database_path(cfg) {
+        .Ok(path) => path,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("Startup failed: ${e.msg}")
+            return 1
+        },
+    }
     let db = match try open_database(cfg) {
         .Ok(db) => db,
         .Err(e) => {
@@ -394,9 +462,14 @@ fn serve(move cfg: Config) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Poll, 
     }
     let state = std.sync.Mutex.new(Service { cfg, db: move db })
     std.sys.Stdio.eprintln("Short URL API listening on ${host}:${port}")
+    let wal_path = "${resolved}-wal"
+    let last_wal_size = std.sync.Atomic.new<u64>(0u64)
     try {
         let _ = provide { App.Live(move state) } {
-            http.serve_on_signals(listener, signals, http.ServeOptions { tick_ms: .Some(100), drain_ms: 12000 }, { _ms => .Continue })?
+            http.serve_on_signals(listener, signals, http.ServeOptions { tick_ms: .Some(100), drain_ms: 12000 }, |_ms| -> http.TickAction {
+                idle_wal_checkpoint(wal_path, resolved, mut last_wal_size)
+                .Continue
+            })?
         }
         0u8
     } catch {

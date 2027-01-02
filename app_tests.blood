@@ -149,6 +149,9 @@ test "init creates schema idempotently and allows production startup" {
         assert init_database(cfg)? == "/init.db"
         let body = std.json.Value.parse("{\"url\":\"https://example.com/a\",\"uniqueCode\":\"abc\"}")?
         let db = open_database(cfg)?
+        assert test_pragma_text(mut db, "PRAGMA journal_mode") == "wal"
+        assert test_pragma_int(mut db, "PRAGMA synchronous") == 1
+        assert test_pragma_int(mut db, "PRAGMA wal_autocheckpoint") == 16000
         let link = match try create_link(mut db, cfg, body) {
             .Ok(link) => link,
             .Err(e) => {
@@ -160,6 +163,8 @@ test "init creates schema idempotently and allows production startup" {
         bsqlite.Database.close(move db)
         assert init_database(cfg)? == "/init.db"
         let db2 = open_database(cfg)?
+        assert test_pragma_text(mut db2, "PRAGMA journal_mode") == "wal"
+        assert test_pragma_int(mut db2, "PRAGMA synchronous") == 1
         let found = match try find_link(mut db2, cfg, "abc") {
             .Ok(found) => found,
             .Err(e) => {
@@ -195,6 +200,7 @@ test "startup diagnostics name the path and missing table" {
         if uninitialized is .Err(e) {
             assert e.msg.contains("/empty.db") && e.msg.contains("Urls table")
         }
+        assert test_pragma_text(mut db, "PRAGMA journal_mode") == "delete"
         bsqlite.Database.close(move db)
     }
 }
@@ -519,5 +525,77 @@ test "init creates missing Clicks table without losing links" {
         assert init_database(cfg)? == "/clicks-schema.db"
         let db3 = open_database(cfg)?
         bsqlite.Database.close(move db3)
+    }
+}
+
+fn test_pragma_text(mut db: bsqlite.Database, sql: str) -> str needs { std.sys.Fs } {
+    match try db.query(sql) {
+        .Ok(rows) => {
+            if rows.rows.is_empty() { return "" }
+            rows.rows[0].vals[0].as_str() ?? ""
+        }
+        .Err(_) => "",
+    }
+}
+
+fn test_pragma_int(mut db: bsqlite.Database, sql: str) -> i64 needs { std.sys.Fs } {
+    match try db.query(sql) {
+        .Ok(rows) => {
+            if rows.rows.is_empty() { return -1 }
+            rows.rows[0].vals[0].as_i64() ?? -1
+        }
+        .Err(_) => -1,
+    }
+}
+
+test "WAL policy stays fixed and idle checkpoints truncate the log" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        let cfg = Config {
+            database_url: "file:/wal.db", domain: "https://s.test", host: "127.0.0.1",
+            port: 9031, ttl: 60, capacity: 10, secret: "0123456789abcdef", production: true,
+            admin_password: .None, web_dir: .None,
+        }
+        assert init_database(cfg)? == "/wal.db"
+        let create_body = std.json.Value.parse("{\"url\":\"https://example.com/wal\",\"uniqueCode\":\"wal1\"}")?
+        let db = open_database(cfg)?
+        assert test_pragma_text(mut db, "PRAGMA journal_mode") == "wal"
+        assert test_pragma_int(mut db, "PRAGMA synchronous") == 1
+        assert test_pragma_int(mut db, "PRAGMA wal_autocheckpoint") == 16000
+        let created = match try create_link(mut db, cfg, create_body) {
+            .Ok(link) => link,
+            .Err(e) => {
+                bsqlite.Database.close(move db)
+                fail e
+            },
+        }
+        assert created.uniqueCode == "wal1"
+        bsqlite.Database.close(move db)
+
+        // WAL mode is stored in the database file and survives a raw reopen.
+        let raw = bsqlite.Database.open_rw("/wal.db")?
+        assert test_pragma_text(mut raw, "PRAGMA journal_mode") == "wal"
+        bsqlite.Database.close(move raw)
+
+        // Writing through the configured connection leaves frames in the WAL;
+        // idle ticks checkpoint and truncate only after the size stops growing.
+        let db2 = open_database(cfg)?
+        let inserted = try db2.exec("INSERT INTO Clicks(uniqueCode,clickedAt,source,visitor) VALUES('wal1',1,'','')")
+        assert inserted.is_ok()
+        let wal_path = "/wal.db-wal"
+        let last_size = std.sync.Atomic.new<u64>(0u64)
+        assert wal_file_size(wal_path) > 0u64
+        idle_wal_checkpoint(wal_path, "/wal.db", mut last_size)
+        assert wal_file_size(wal_path) > 0u64
+        let more = try db2.exec("INSERT INTO Clicks(uniqueCode,clickedAt,source,visitor) VALUES('wal1',2,'','')")
+        assert more.is_ok()
+        idle_wal_checkpoint(wal_path, "/wal.db", mut last_size)
+        assert wal_file_size(wal_path) > 0u64
+        idle_wal_checkpoint(wal_path, "/wal.db", mut last_size)
+        assert wal_file_size(wal_path) == 0u64
+        assert test_pragma_int(mut db2, "SELECT COUNT(*) FROM Clicks") == 2
+        // The connection stays on the configured policy after checkpoints.
+        assert test_pragma_int(mut db2, "PRAGMA synchronous") == 1
+        assert test_pragma_text(mut db2, "PRAGMA journal_mode") == "wal"
+        bsqlite.Database.close(move db2)
     }
 }

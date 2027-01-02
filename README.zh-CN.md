@@ -17,7 +17,7 @@
 
 ## 性能参考
 
-以下为本机回环环境实测（Apple Silicon arm64、macOS、Blood v0.0.26 release 构建），仅作量级参考，不代表生产 SLA。
+以下构建体积、运行资源和初始吞吐数据为历史本机回环测试（Apple Silicon arm64、macOS、Blood v0.0.26 release 构建），仅作量级参考，不代表生产 SLA。下文另列 Blood 0.0.30 的同机跳转对比测试。
 
 ### 构建产物
 
@@ -49,7 +49,20 @@
 | `GET /{uniqueCode}` | `ab -c 20 -n 500` | 约 51 req/s |
 | `POST /api/url/shorten` | 顺序 1000 次 | 约 22 ms/次，约 45 req/s |
 
-跳转 `GET` 会同步写入一条点击记录；本机 SQLite `fsync` 约 20 ms 并阻塞单线程事件循环，因此写路径约 50 req/s，健康检查等读路径为亚毫秒级。高并发跳转场景可考虑异步/批量记录点击或调整 SQLite 写策略。
+### Blood 0.0.30 跳转复测
+
+在 Apple M1 / macOS 上，使用相同 Blood 0.0.30 工具链的 release 构建和隔离的本地数据库，对比存储切换到 WAL、并在打开连接时一次性设置 `synchronous=NORMAL`（不在请求路径上切换 PRAGMA）前后的表现。每轮先 `init` 新库、创建一条短链、发送一次预热 GET，再执行 `ab -c 20 -n <N> http://127.0.0.1:<port>/<code>`。
+
+| 场景 | 每秒请求数 | p50 | p95 | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| 优化前（`-n 1000`，DELETE 日志模式，FULL 同步） | 57.70 | 343 ms | 379 ms | 422 ms |
+| 优化后（`-n 1000`，WAL + NORMAL） | 18,513 | 1 ms | 2 ms | 2 ms |
+| 优化后（`-n 20000`） | 21,780 | 1 ms | 1 ms | 2 ms |
+| 优化后（`-n 100000`） | 20,357 | 1 ms | 1 ms | 2 ms |
+
+同样 `-n 1000` 从 57.70 提升到 18,513 req/s（约 320 倍），持续压测稳定在 20,000 req/s 以上。每轮均为 0 失败请求；结束后点击数完整（`-n 100000` 对应 100,002 条：100,000 次跳转加预热和空闲后的一次校验 GET），`PRAGMA integrity_check` 返回 `ok`。使用自动短码的 `POST /api/url/shorten`（`ab -c 1 -n 1000`）从 55.24 提升到 5,490 req/s；ab 会把 HTTP 201 计为 "failed"，实际 100 / 1,000 条短链均已创建。以上为本机回环数据，不代表生产 SLA。
+
+写入策略：单连接运行在 WAL 模式并使用 `synchronous=NORMAL`，提交不再逐次 fsync，检查点仍会同步日志。已提交事务在进程崩溃后不会丢失；断电或内核崩溃可能回滚最近的提交，但数据库保持一致。WAL 每次点击约增长 12 KB；`wal_autocheckpoint=16000`（约 64 MB）在持续写入时为其设上限，服务 100 ms 的 tick 在发现 WAL 大小不再变化后（写入停止约 100–200 ms）执行检查点并截断 WAL，把常规检查点移出请求路径。sidecar 文件与备份说明见[部署](#部署)一节。
 
 ## 快速开始
 
@@ -138,6 +151,13 @@ pm2 startup
 ```
 
 常用命令：`pm2 logs short-url`、`pm2 restart short-url`、`pm2 stop short-url`。升级或回滚时同时替换二进制与前端目录。
+
+### 数据库存储与备份
+
+- 启动与 `init` 会把数据库切换到 WAL 模式，并在连接上设置 `synchronous=NORMAL`。WAL sidecar 文件（`<db>-wal`、`<db>-shm`）与数据库同目录，因此该目录必须可写，且位于支持 WAL 共享内存的本地文件系统上；不支持网络文件系统。
+- 已提交写入在进程崩溃后不会丢失；断电或内核崩溃可能回滚最近的提交，但数据库保持一致。服务固定使用 `NORMAL`；若要求每次提交都落盘，需要把 `app.blood` 中 `configure_storage` 改为 `PRAGMA synchronous=FULL`（会恢复上文中被去掉的逐次 fsync）。
+- 服务运行期间复制或备份时，请将 `short-url.db`、`short-url.db-wal`、`short-url.db-shm` 一起复制，或使用 SQLite 感知的备份方式。正常关闭（`SIGINT`/`SIGTERM`）会完成检查点并移除 sidecar 文件，主库文件即完整。异常退出后请保留 sidecar 并重启服务（或用 SQLite 打开数据库）以回放 WAL，不要删除它们。
+- 写入停止后 WAL 会被自动检查点并截断；持续写入时由 `wal_autocheckpoint=16000` 页（约 64 MB）限制其大小。
 
 ## 路由
 
