@@ -53,7 +53,7 @@ Each redirect records a click synchronously in SQLite; on this machine `fsync` t
 
 ## Quick Start
 
-Requirements: Blood toolchain (pinned to `v0.0.26`), Clang, Node.js 22+, and pnpm.
+Requirements: Blood toolchain (pinned to `v0.0.30`), Clang, Node.js 22+, and pnpm.
 
 ```sh
 # Backend (run from the repo root; reads .env from the current directory)

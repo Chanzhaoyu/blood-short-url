@@ -17,7 +17,9 @@ test "config rejects malformed values, missing database url and unsupported host
     let cases: [str] = [
         "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nPORT=9040abc\n",
         "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nCACHE_TTL=999999999999999999999999\n",
+        "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nCACHE_TTL=-5\n",
         "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nCACHE_MAX_KEYS=2.5\n",
+        "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nCACHE_MAX_KEYS=0\n",
         "PORT=9040\nSECRET_KEY=0123456789abcdef\n",
         "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nHOST=::1\n",
         "DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nHOST=999.1.1.1\n",
@@ -37,7 +39,7 @@ test "config rejects malformed values, missing database url and unsupported host
 
 test "dotenv settings parse values and fall back to defaults" {
     let loader: config.Loader = config.Loader.new()
-        .with_dotenv_str("DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nPORT=9040\nCACHE_TTL=-5\n", ".env")
+        .with_dotenv_str("DATABASE_URL=file:/tmp/test.db\nSECRET_KEY=0123456789abcdef\nPORT=9040\nCACHE_TTL=0\n", ".env")
     let cfg = settings_from(loader.finish()?)?
     assert cfg.database_url == "file:/tmp/test.db"
     assert cfg.port == 9040

@@ -53,7 +53,7 @@
 
 ## 快速开始
 
-需要 Blood 工具链（锁定 `v0.0.26`）、Clang、Node.js 22+ 与 pnpm。
+需要 Blood 工具链（锁定 `v0.0.30`）、Clang、Node.js 22+ 与 pnpm。
 
 ```sh
 # 后端（在仓库根目录执行；从当前目录读取 .env）

@@ -86,9 +86,11 @@ fn settings_from(snap: config.Snapshot) -> Config fails { std.sys.IoError } {
     if !valid_domain(domain) { fail std.sys.IoError { kind: .Denied, path: "DOMAIN" } }
     let database_url = (snap.get_str("DATABASE_URL") ?? "").trim()
     if database_url.is_empty() { fail std.sys.IoError { kind: .Denied, path: "DATABASE_URL" } }
-    let ttl = std.num.max(0i64, auth_number(snap, "CACHE_TTL", 7200)?)
-    let capacity = std.num.max(1i64, auth_number(snap, "CACHE_MAX_KEYS", 5000)?).to_u64()
-    Config { database_url, domain, host, port: port.to_u16(), ttl, capacity, secret, production, admin_password, web_dir }
+    let ttl = auth_number(snap, "CACHE_TTL", 7200)?
+    if ttl < 0 { fail std.sys.IoError { kind: .Denied, path: "CACHE_TTL" } }
+    let capacity = auth_number(snap, "CACHE_MAX_KEYS", 5000)?
+    if capacity < 1 { fail std.sys.IoError { kind: .Denied, path: "CACHE_MAX_KEYS" } }
+    Config { database_url, domain, host, port: port.to_u16(), ttl, capacity: capacity.to_u64(), secret, production, admin_password, web_dir }
 }
 fn config_reason(err: std.sys.IoError) -> str {
     match err.path {

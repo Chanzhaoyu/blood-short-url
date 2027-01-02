@@ -4,7 +4,7 @@
 
 `blood_short_url` 是用 Blood 编写的轻量短链 HTTP 服务：公开短链跳转、管理 API、密码登录、点击统计与静态前端托管，SQLite 持久化，进程内 LRU 缓存加速跳转。管理后台和接口文档是 `web/` 下独立的 Vite + React + TypeScript 前端项目；除后端直接返回的 `/` 状态页外，Blood 不内嵌 HTML 页面。配置来自当前工作目录的必填 `.env`，日志输出到 stderr。
 
-项目固定 Blood `v0.0.26`；Blood 处于 pre-alpha，官方提示 `std.crypto` 等加密能力未经审计。本项目使用 `std.crypto.sha256` 做密钥比较与访客哈希，仅作为 pre-alpha 项目使用，不要直接用于生产。
+项目固定 Blood `v0.0.30`；Blood 处于 pre-alpha，官方提示 `std.crypto` 等加密能力未经审计。本项目使用 `std.crypto.sha256` 做密钥比较与访客哈希，仅作为 pre-alpha 项目使用，不要直接用于生产。
 
 ## 架构与数据流
 
@@ -111,7 +111,7 @@ pnpm dev                                         # Vite 开发服务器，代理
 
 ## 运行时约束
 
-- 纯 Blood 实现，工具链通过 `package.blood` 的 `toolchain` 与 `package.lock` 固定为 Blood `v0.0.26`；文本文件使用 LF（`.gitattributes`）。
+- 纯 Blood 实现，工具链通过 `package.blood` 的 `toolchain` 与 `package.lock` 固定为 Blood `v0.0.30`；文本文件使用 LF（`.gitattributes`）。
 - 部署产物是 `short-url` 二进制加 `web/dist/`；两者必须一起发布。`WEB_DIR` 指向 `web/dist/` 或部署目录，目录内有 `index.html` 时静态路由开放，否则返回 404；部署使用 PM2。
 - `init` 子命令：任意环境可按 `.env` 创建 SQLite 文件、`Urls`/`Clicks` 表与索引，并自动创建缺失父目录；可重复执行，不覆盖已有数据，已有表缺少所需列时失败。`.env.example` 使用 `file:./data/short-url.db` 与 `WEB_DIR=./web/dist`，`data/` 已忽略；生产示例使用 `/var/lib/short-url/short-url.db` 与 `/usr/local/share/short-url/web`。
 - 非生产环境首次启动：`DATABASE_URL` 指向的文件不存在时自动创建 SQLite 文件、`Urls`/`Clicks` 表与索引。
